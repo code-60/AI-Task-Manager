@@ -248,9 +248,7 @@ export function openStore(filename) {
     },
 
     exportTask(id) {
-      const selected = task(id);
-      const currentColumn = column(selected.columnId);
-      return { ...selected, project: project(currentColumn.projectId), column: currentColumn, attachments: attachments(id) };
+      return { ...task(id), attachments: attachments(id) };
     },
   };
 }

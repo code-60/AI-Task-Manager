@@ -14,12 +14,7 @@ export function taskBundle(task) {
     ...attachment,
     path: `attachments/${String(index + 1).padStart(2, '0')}-${archiveName(attachment.filename)}`,
   }));
-  const lines = [
-    `# ${escapeMarkdown(task.title)}`,
-    '',
-    `**Проект** — ${escapeMarkdown(task.project.name)}`,
-    `**Статус** — ${escapeMarkdown(task.column.name)}`,
-  ];
+  const lines = [`# ${escapeMarkdown(task.title)}`];
 
   if (task.description.trim()) lines.push('', '## Описание', '', task.description);
   if (files.length) {
