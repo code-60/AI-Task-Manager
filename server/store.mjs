@@ -1,0 +1,256 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+
+export class RequestError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const projectColors = ['clay', 'sage', 'iris', 'ocean', 'sand'];
+
+const defaultColumns = [
+  ['К выполнению', 0],
+  ['В работе', 0],
+  ['На проверке', 0],
+  ['Готово', 1],
+];
+
+export function openStore(filename) {
+  const db = new DatabaseSync(filename);
+  db.exec(`
+    PRAGMA foreign_keys = ON;
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 3000;
+
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      color TEXT NOT NULL,
+      createdAt INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS columns (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL REFERENCES projects(id),
+      name TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      done INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY,
+      columnId TEXT NOT NULL REFERENCES columns(id),
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      position INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY,
+      taskId TEXT NOT NULL REFERENCES tasks(id),
+      filename TEXT NOT NULL,
+      storedName TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      caption TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE INDEX IF NOT EXISTS columns_by_project ON columns(projectId, position);
+    CREATE INDEX IF NOT EXISTS tasks_by_column ON tasks(columnId, position);
+    CREATE INDEX IF NOT EXISTS attachments_by_task ON attachments(taskId);
+  `);
+
+  const all = (sql, ...parameters) => db.prepare(sql).all(...parameters);
+  const get = (sql, ...parameters) => db.prepare(sql).get(...parameters);
+  const run = (sql, ...parameters) => db.prepare(sql).run(...parameters);
+
+  function requireRow(table, id, message) {
+    const row = get(`SELECT * FROM ${table} WHERE id = ?`, id);
+    if (!row) throw new RequestError(404, message);
+    return row;
+  }
+
+  function transaction(operation) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function project(id) {
+    return requireRow('projects', id, 'Проект не найден.');
+  }
+
+  function column(id) {
+    return requireRow('columns', id, 'Колонка не найдена.');
+  }
+
+  function task(id) {
+    return requireRow('tasks', id, 'Задача не найдена.');
+  }
+
+  function attachment(id) {
+    return requireRow('attachments', id, 'Файл не найден.');
+  }
+
+  function attachments(taskId) {
+    return all('SELECT * FROM attachments WHERE taskId = ? ORDER BY rowid', taskId);
+  }
+
+  function publicAttachment({ storedName, ...details }) {
+    return details;
+  }
+
+  function taskDetails(id) {
+    const selected = task(id);
+    return { ...selected, attachments: attachments(id).map(publicAttachment) };
+  }
+
+  function rewriteOrder(columnId, taskIds) {
+    const update = db.prepare('UPDATE tasks SET columnId = ?, position = ? WHERE id = ?');
+    for (const [position, id] of taskIds.entries()) update.run(columnId, position, id);
+  }
+
+  return {
+    close: () => db.close(),
+    projects: () => all(`
+      SELECT p.*, count(t.id) AS total, coalesce(sum(CASE WHEN t.id IS NOT NULL THEN c.done ELSE 0 END), 0) AS completed
+        FROM projects p
+        LEFT JOIN columns c ON c.projectId = p.id
+        LEFT JOIN tasks t ON t.columnId = c.id
+        GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
+    `),
+
+    createProject({ name, description, color }) {
+      return transaction(() => {
+        const id = randomUUID();
+        run('INSERT INTO projects VALUES (?, ?, ?, ?, ?)', id, name, description, color, Date.now());
+        const insertColumn = db.prepare('INSERT INTO columns VALUES (?, ?, ?, ?, ?)');
+        for (const [position, [columnName, done]] of defaultColumns.entries()) {
+          insertColumn.run(randomUUID(), id, columnName, position, done);
+        }
+        return project(id);
+      });
+    },
+
+    editProject(id, { name, description, color }) {
+      project(id);
+      run('UPDATE projects SET name = ?, description = ?, color = ? WHERE id = ?', name, description, color, id);
+      return project(id);
+    },
+
+    board(id) {
+      const selected = project(id);
+      const columns = all('SELECT * FROM columns WHERE projectId = ? ORDER BY position', id);
+      for (const current of columns) {
+        current.tasks = all(`
+          SELECT t.id, t.title, t.columnId,
+            (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount
+          FROM tasks t WHERE t.columnId = ? ORDER BY t.position
+        `, current.id);
+      }
+      return { project: selected, columns };
+    },
+
+    createColumn(projectId, name) {
+      return transaction(() => {
+        project(projectId);
+        const id = randomUUID();
+        const { position } = get('SELECT coalesce(max(position), -1) + 1 AS position FROM columns WHERE projectId = ?', projectId);
+        run('INSERT INTO columns (id, projectId, name, position) VALUES (?, ?, ?, ?)', id, projectId, name, position);
+        return column(id);
+      });
+    },
+
+    editColumn(id, name) {
+      column(id);
+      run('UPDATE columns SET name = ? WHERE id = ?', name, id);
+      return column(id);
+    },
+
+    taskDetails,
+
+    createTask(columnId, title) {
+      return transaction(() => {
+        column(columnId);
+        const id = randomUUID();
+        const { position } = get('SELECT coalesce(max(position), -1) + 1 AS position FROM tasks WHERE columnId = ?', columnId);
+        run('INSERT INTO tasks (id, columnId, title, position) VALUES (?, ?, ?, ?)', id, columnId, title, position);
+        return taskDetails(id);
+      });
+    },
+
+    editTask(id, { title, description }) {
+      task(id);
+      run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
+      return taskDetails(id);
+    },
+
+    moveTask(id, columnId, beforeId) {
+      transaction(() => {
+        const current = task(id);
+        const source = column(current.columnId);
+        const target = column(columnId);
+        if (source.projectId !== target.projectId) {
+          throw new RequestError(400, 'Выберите колонку этого проекта.');
+        }
+        if (beforeId === id && source.id === target.id) return;
+
+        const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND id <> ? ORDER BY position', target.id, id)
+          .map(({ id: taskId }) => taskId);
+        const index = beforeId === null ? targetOrder.length : targetOrder.indexOf(beforeId);
+        if (index < 0) throw new RequestError(409, 'Доска изменилась. Повторите перемещение.');
+
+        targetOrder.splice(index, 0, id);
+        rewriteOrder(target.id, targetOrder);
+        if (source.id !== target.id) {
+          const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? ORDER BY position', source.id)
+            .map(({ id: taskId }) => taskId);
+          rewriteOrder(source.id, sourceOrder);
+        }
+      });
+      return taskDetails(id);
+    },
+
+    addAttachments(taskId, files) {
+      return transaction(() => {
+        task(taskId);
+        const insert = db.prepare(`
+          INSERT INTO attachments (id, taskId, filename, storedName, mime, size) VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const file of files) {
+          insert.run(randomUUID(), taskId, file.filename, file.storedName, file.mime, file.size);
+        }
+        return taskDetails(taskId);
+      });
+    },
+
+    attachment,
+
+    editAttachment(id, caption) {
+      const selected = attachment(id);
+      run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
+      return taskDetails(selected.taskId);
+    },
+
+    removeAttachment(id) {
+      const selected = attachment(id);
+      run('DELETE FROM attachments WHERE id = ?', id);
+      return selected;
+    },
+
+    exportTask(id) {
+      const selected = task(id);
+      const currentColumn = column(selected.columnId);
+      return { ...selected, project: project(currentColumn.projectId), column: currentColumn, attachments: attachments(id) };
+    },
+  };
+}
