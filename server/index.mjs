@@ -82,25 +82,14 @@ api.patch('/columns/:id', (request, response) => {
   const name = readText(request.body?.name, 'Название колонки', 60, true);
   response.json(store.editColumn(request.params.id, name));
 });
-api.post('/columns/:id/tasks', (request, response) => {
-  const title = readText(request.body?.title, 'Название задачи', 180, true);
-  response.status(201).json(store.createTask(request.params.id, title));
-});
-
 api.get('/tasks/:id', (request, response) => response.json(store.taskDetails(request.params.id)));
-api.patch('/tasks/:id', (request, response) => {
-  const title = readText(request.body?.title, 'Название задачи', 180, true);
-  const description = typeof request.body?.description === 'string' ? request.body.description : '';
-  if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
-  response.json(store.editTask(request.params.id, { title, description }));
-});
 api.patch('/tasks/:id/position', (request, response) => {
   const columnId = readText(request.body?.columnId, 'Колонка', 36, true);
   const beforeId = readText(request.body?.beforeId, 'Следующая задача', 36) || null;
   response.json(store.moveTask(request.params.id, columnId, beforeId));
 });
 
-const upload = multer({
+const uploadOptions = {
   storage: multer.diskStorage({
     destination: fileDirectory,
     filename: (_request, _file, callback) => callback(null, randomUUID()),
@@ -114,25 +103,60 @@ const upload = multer({
       callback(new RequestError(415, 'Поддерживаются фотографии, видео и аудиофайлы.'));
     }
   },
-});
+};
 
-api.post('/tasks/:id/attachments', (request, _response, next) => {
-  store.taskDetails(request.params.id);
-  next();
-}, upload.array('files', 20), (request, response) => {
-  if (!request.files?.length) throw new RequestError(400, 'Добавьте хотя бы один файл.');
-  let updated;
+const uploadFiles = multer(uploadOptions).array('files', 20);
+const uploadTask = multer({
+  ...uploadOptions,
+  limits: { ...uploadOptions.limits, fields: 1, fieldSize: 1024 * 1024 },
+}).array('files', 20);
+
+function taskFields(request) {
+  let body = request.body;
+  if (request.is('multipart/form-data')) {
+    try {
+      body = JSON.parse(body?.details);
+    } catch {
+      throw new RequestError(400, 'Данные задачи повреждены.');
+    }
+  }
+  const title = readText(body?.title, 'Название задачи', 180, true);
+  const description = typeof body?.description === 'string' ? body.description : '';
+  if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
+  const columnId = body?.columnId === undefined ? undefined : readText(body.columnId, 'Колонка', 36, true);
+  return { title, description, columnId };
+}
+
+function withUploadedFiles(request, operation) {
+  const files = request.files ?? [];
   try {
-    updated = store.addAttachments(request.params.id, request.files.map((file) => ({
+    return operation(files.map((file) => ({
       filename: readText(file.originalname, 'Имя файла', 255, true),
       storedName: file.filename,
       mime: file.mimetype,
       size: file.size,
     })));
   } catch (error) {
-    for (const file of request.files) rmSync(file.path, { force: true });
+    for (const file of files) rmSync(file.path, { force: true });
     throw error;
   }
+}
+
+api.post('/columns/:id/tasks', uploadTask, (request, response) => {
+  const created = withUploadedFiles(request, (files) => store.createTask(request.params.id, taskFields(request), files));
+  response.status(201).json(created);
+});
+api.patch('/tasks/:id', uploadTask, (request, response) => {
+  const updated = withUploadedFiles(request, (files) => store.editTask(request.params.id, taskFields(request), files));
+  response.json(updated);
+});
+
+api.post('/tasks/:id/attachments', (request, _response, next) => {
+  store.taskDetails(request.params.id);
+  next();
+}, uploadFiles, (request, response) => {
+  if (!request.files?.length) throw new RequestError(400, 'Добавьте хотя бы один файл.');
+  const updated = withUploadedFiles(request, (files) => store.addAttachments(request.params.id, files));
   response.status(201).json(updated);
 });
 api.get('/attachments/:id', (request, response) => {

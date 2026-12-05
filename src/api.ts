@@ -73,10 +73,19 @@ export async function save<T>(path: string, method: 'POST' | 'PATCH', value: obj
   })).json();
 }
 
-export async function upload(taskId: string, files: File[]): Promise<Task> {
+export async function saveTask(
+  taskId: string | undefined,
+  fields: Pick<Task, 'title' | 'description' | 'columnId'>,
+  files: File[],
+): Promise<Task> {
+  const path = taskId ? `/tasks/${taskId}` : `/columns/${fields.columnId}/tasks`;
+  const method = taskId ? 'PATCH' : 'POST';
+  if (!files.length) return save<Task>(path, method, fields);
+
   const body = new FormData();
+  body.append('details', JSON.stringify(fields));
   for (const file of files) body.append('files', file);
-  return (await request(`/tasks/${taskId}/attachments`, { method: 'POST', body })).json();
+  return (await request(path, { method, body })).json();
 }
 
 export async function removeAttachment(id: string) {

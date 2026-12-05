@@ -119,6 +119,39 @@ export function openStore(filename) {
     for (const [position, id] of taskIds.entries()) update.run(columnId, position, id);
   }
 
+  function move(current, columnId, beforeId) {
+    const id = current.id;
+    const source = column(current.columnId);
+    const target = column(columnId);
+    if (source.projectId !== target.projectId) {
+      throw new RequestError(400, 'Выберите колонку этого проекта.');
+    }
+    if (beforeId === id && source.id === target.id) return;
+
+    const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND id <> ? ORDER BY position', target.id, id)
+      .map(({ id: taskId }) => taskId);
+    const index = beforeId === null ? targetOrder.length : targetOrder.indexOf(beforeId);
+    if (index < 0) throw new RequestError(409, 'Доска изменилась. Повторите перемещение.');
+
+    targetOrder.splice(index, 0, id);
+    rewriteOrder(target.id, targetOrder);
+    if (source.id !== target.id) {
+      const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? ORDER BY position', source.id)
+        .map(({ id: taskId }) => taskId);
+      rewriteOrder(source.id, sourceOrder);
+    }
+  }
+
+  function insertAttachments(taskId, files) {
+    if (!files.length) return;
+    const insert = db.prepare(`
+      INSERT INTO attachments (id, taskId, filename, storedName, mime, size) VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const file of files) {
+      insert.run(randomUUID(), taskId, file.filename, file.storedName, file.mime, file.size);
+    }
+  }
+
   return {
     close: () => db.close(),
     projects: () => all(`
@@ -178,57 +211,37 @@ export function openStore(filename) {
 
     taskDetails,
 
-    createTask(columnId, title) {
+    createTask(columnId, { title, description }, files) {
       return transaction(() => {
         column(columnId);
         const id = randomUUID();
         const { position } = get('SELECT coalesce(max(position), -1) + 1 AS position FROM tasks WHERE columnId = ?', columnId);
-        run('INSERT INTO tasks (id, columnId, title, position) VALUES (?, ?, ?, ?)', id, columnId, title, position);
+        run('INSERT INTO tasks (id, columnId, title, description, position) VALUES (?, ?, ?, ?, ?)',
+          id, columnId, title, description, position);
+        insertAttachments(id, files);
         return taskDetails(id);
       });
     },
 
-    editTask(id, { title, description }) {
-      task(id);
-      run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
-      return taskDetails(id);
+    editTask(id, { title, description, columnId }, files) {
+      return transaction(() => {
+        const current = task(id);
+        if (columnId && columnId !== current.columnId) move(current, columnId, null);
+        run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
+        insertAttachments(id, files);
+        return taskDetails(id);
+      });
     },
 
     moveTask(id, columnId, beforeId) {
-      transaction(() => {
-        const current = task(id);
-        const source = column(current.columnId);
-        const target = column(columnId);
-        if (source.projectId !== target.projectId) {
-          throw new RequestError(400, 'Выберите колонку этого проекта.');
-        }
-        if (beforeId === id && source.id === target.id) return;
-
-        const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND id <> ? ORDER BY position', target.id, id)
-          .map(({ id: taskId }) => taskId);
-        const index = beforeId === null ? targetOrder.length : targetOrder.indexOf(beforeId);
-        if (index < 0) throw new RequestError(409, 'Доска изменилась. Повторите перемещение.');
-
-        targetOrder.splice(index, 0, id);
-        rewriteOrder(target.id, targetOrder);
-        if (source.id !== target.id) {
-          const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? ORDER BY position', source.id)
-            .map(({ id: taskId }) => taskId);
-          rewriteOrder(source.id, sourceOrder);
-        }
-      });
+      transaction(() => move(task(id), columnId, beforeId));
       return taskDetails(id);
     },
 
     addAttachments(taskId, files) {
       return transaction(() => {
         task(taskId);
-        const insert = db.prepare(`
-          INSERT INTO attachments (id, taskId, filename, storedName, mime, size) VALUES (?, ?, ?, ?, ?, ?)
-        `);
-        for (const file of files) {
-          insert.run(randomUUID(), taskId, file.filename, file.storedName, file.mime, file.size);
-        }
+        insertAttachments(taskId, files);
         return taskDetails(taskId);
       });
     },

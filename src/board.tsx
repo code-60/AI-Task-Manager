@@ -8,7 +8,7 @@ import { TaskEditor } from './task';
 export function BoardScreen({ id }: { id: string }) {
   const [board, setBoard] = useState<Board>();
   const [error, setError] = useState('');
-  const [task, setTask] = useState<Task>();
+  const [taskEditor, setTaskEditor] = useState<{ columnId: string; task?: Task }>();
   const [projectEditor, setProjectEditor] = useState(false);
   const [columnEditor, setColumnEditor] = useState<Column | 'new'>();
   const [dragging, setDragging] = useState<string>();
@@ -34,16 +34,11 @@ export function BoardScreen({ id }: { id: string }) {
   async function openTask(taskId: string) {
     setError('');
     try {
-      setTask(await get<Task>(`/tasks/${taskId}`));
+      const task = await get<Task>(`/tasks/${taskId}`);
+      setTaskEditor({ columnId: task.columnId, task });
     } catch (reason) {
       setError(errorMessage(reason));
     }
-  }
-
-  async function createTask(column: Column, title: string) {
-    const created = await save<Task>(`/columns/${column.id}/tasks`, 'POST', { title });
-    setTask(created);
-    await refresh();
   }
 
   function dropTarget(event: DragEvent, columnId: string, beforeId: string | null) {
@@ -141,7 +136,9 @@ export function BoardScreen({ id }: { id: string }) {
                 ))}
               </div>
               <div className={`column-end${target?.columnId === column.id && target.beforeId === null ? ' drop-end' : ''}`}>
-                <QuickTask onCreate={(title) => createTask(column, title)} />
+                <button className="add-task" onClick={() => setTaskEditor({ columnId: column.id })}>
+                  <Plus size={17} /> Добавить задачу
+                </button>
               </div>
             </section>
           ))}
@@ -149,44 +146,17 @@ export function BoardScreen({ id }: { id: string }) {
       </div>
       {projectEditor && <ProjectEditor project={board.project} onClose={() => setProjectEditor(false)} onSaved={() => { setProjectEditor(false); void refresh(); }} />}
       {columnEditor && <ColumnEditor projectId={id} column={columnEditor === 'new' ? undefined : columnEditor} onClose={() => setColumnEditor(undefined)} onSaved={() => { setColumnEditor(undefined); void refresh(); }} />}
-      {task && <TaskEditor key={task.id} initialTask={task} columns={board.columns} onChange={() => { void refresh(); }} onClose={() => setTask(undefined)} />}
+      {taskEditor && (
+        <TaskEditor
+          key={taskEditor.task?.id ?? taskEditor.columnId}
+          initialTask={taskEditor.task}
+          initialColumnId={taskEditor.columnId}
+          columns={board.columns}
+          onChange={() => { void refresh(); }}
+          onClose={() => setTaskEditor(undefined)}
+        />
+      )}
     </main>
-  );
-}
-
-function QuickTask({ onCreate }: { onCreate: (title: string) => Promise<void> }) {
-  const [open, setOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (busy || !title.trim()) return;
-    setError('');
-    setBusy(true);
-    try {
-      await onCreate(title);
-      setTitle('');
-      setOpen(false);
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (!open) return <button className="add-task" onClick={() => setOpen(true)}><Plus size={17} /> Добавить задачу</button>;
-
-  return (
-    <form className="quick-task" onSubmit={submit}>
-      <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} autoFocus required aria-label="Название новой задачи" placeholder="Название задачи" />
-      <ErrorMessage text={error} />
-      <div className="quick-actions">
-        <button className="button primary" disabled={busy || !title.trim()}>Добавить</button>
-        <button className="button quiet" type="button" onClick={() => setOpen(false)} disabled={busy}>Отмена</button>
-      </div>
-    </form>
   );
 }
 

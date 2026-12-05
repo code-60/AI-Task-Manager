@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-test('serves an uploaded attachment from a hidden data directory', { timeout: 10_000 }, async (context) => {
+async function startServer(context) {
   const directory = await mkdtemp(join(tmpdir(), 'ai-task-attachments-'));
+  const dataDirectory = join(directory, '.data');
   const server = spawn(process.execPath, ['server/index.mjs'], {
-    env: { ...process.env, AI_TASK_DATA_DIR: join(directory, '.data'), AI_TASK_PORT: '0' },
+    env: { ...process.env, AI_TASK_DATA_DIR: dataDirectory, AI_TASK_PORT: '0' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   context.after(async () => {
@@ -39,9 +40,15 @@ test('serves an uploaded attachment from a hidden data directory', { timeout: 10
 
   const project = await create('/projects', { name: 'Test project' });
   const { columns } = await (await fetch(base + '/projects/' + project.id)).json();
+  return { base, create, project, columns, dataDirectory };
+}
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO++Jx0AAAAASUVORK5CYII=', 'base64');
+
+test('serves an uploaded attachment from a hidden data directory', { timeout: 10_000 }, async (context) => {
+  const { base, create, columns } = await startServer(context);
   const task = await create('/columns/' + columns[0].id + '/tasks', { title: 'Test task' });
 
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO++Jx0AAAAASUVORK5CYII=', 'base64');
   const upload = new FormData();
   upload.append('files', new Blob([png], { type: 'image/png' }), 'скриншот.png');
   const saved = await fetch(base + '/tasks/' + task.id + '/attachments', { method: 'POST', body: upload });
@@ -58,4 +65,54 @@ test('serves an uploaded attachment from a hidden data directory', { timeout: 10
   assert.equal(download.status, 200);
   assert.match(download.headers.get('content-disposition'), /^attachment;/);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), png);
+});
+
+test('saves task fields and new attachments together', { timeout: 10_000 }, async (context) => {
+  const { base, create, project, columns, dataDirectory } = await startServer(context);
+  const [first, next] = columns;
+
+  function draft(details, name) {
+    const form = new FormData();
+    form.append('details', JSON.stringify(details));
+    form.append('files', new Blob([png], { type: 'image/png' }), name);
+    return form;
+  }
+
+  const createUrl = base + '/columns/' + first.id + '/tasks';
+  const invalid = await fetch(createUrl, { method: 'POST', body: draft({ title: '' }, 'отклонён.png') });
+  assert.equal(invalid.status, 400);
+  assert.deepEqual(await readdir(join(dataDirectory, 'attachments')), []);
+  const board = await (await fetch(base + '/projects/' + project.id)).json();
+  assert.equal(board.columns.flatMap((column) => column.tasks).length, 0);
+
+  const created = await fetch(createUrl, {
+    method: 'POST',
+    body: draft({ title: 'Task', description: 'Original text' }, 'первый.png'),
+  });
+  assert.equal(created.status, 201);
+  const task = await created.json();
+  assert.equal(task.description, 'Original text');
+  assert.equal(task.attachments[0].filename, 'первый.png');
+
+  const taskUrl = base + '/tasks/' + task.id;
+  const other = await create('/projects', { name: 'Other project' });
+  const otherBoard = await (await fetch(base + '/projects/' + other.id)).json();
+  const rejected = await fetch(taskUrl, {
+    method: 'PATCH',
+    body: draft({ title: 'Rejected title', columnId: otherBoard.columns[0].id }, 'лишний.png'),
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal((await readdir(join(dataDirectory, 'attachments'))).length, 1);
+  assert.deepEqual(await (await fetch(taskUrl)).json(), task);
+
+  const edited = await fetch(taskUrl, {
+    method: 'PATCH',
+    body: draft({ title: 'Edited task', description: 'Edited text', columnId: next.id }, 'второй.png'),
+  });
+  assert.equal(edited.status, 200);
+  const updated = await edited.json();
+  assert.equal(updated.title, 'Edited task');
+  assert.equal(updated.description, 'Edited text');
+  assert.equal(updated.columnId, next.id);
+  assert.deepEqual(updated.attachments.map((attachment) => attachment.filename), ['первый.png', 'второй.png']);
 });

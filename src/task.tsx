@@ -1,214 +1,243 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload } from 'lucide-react';
+import { useId, useRef, useState, type FormEvent } from 'react';
+import { ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { errorMessage, exportMarkdown, get, removeAttachment, save, upload, type Attachment, type Column, type Task } from './api';
+import { errorMessage, exportMarkdown, removeAttachment, save, saveTask, type Attachment, type Column, type Task } from './api';
 import { ErrorMessage, Modal } from './shared';
 
-export function TaskEditor({ initialTask, columns, onChange, onClose }: {
-  initialTask: Task;
+type PendingFile = { id: string; file: File };
+
+export function TaskEditor({ initialTask, initialColumnId, columns, onChange, onClose }: {
+  initialTask?: Task;
+  initialColumnId: string;
   columns: Column[];
   onChange: () => void;
   onClose: () => void;
 }) {
   const [task, setTask] = useState(initialTask);
-  const [title, setTitle] = useState(initialTask.title);
-  const [description, setDescription] = useState(initialTask.description);
+  const [title, setTitle] = useState(initialTask?.title ?? '');
+  const [description, setDescription] = useState(initialTask?.description ?? '');
+  const [columnId, setColumnId] = useState(initialColumnId);
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [busy, setBusy] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [exportOpen, setExportOpen] = useState(false);
   const [clipboardFallback, setClipboardFallback] = useState('');
   const [dropActive, setDropActive] = useState(false);
+  const formId = useId();
+  const descriptionId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
-  const disabled = busy || uploading;
-  const dirty = title !== task.title || description !== task.description;
+  const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
+    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0;
+  const canExport = Boolean(task) && !dirty;
 
   function close() {
-    if (disabled) return;
-    if (!dirty || window.confirm('Закрыть задачу без сохранения текста?')) onClose();
+    if (busy) return;
+    if (!dirty || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
   }
 
   async function runAction(action: () => Promise<void>) {
-    if (disabled) return;
+    if (busy) return false;
     setBusy(true);
     setError('');
     setNotice('');
     try {
       await action();
+      return true;
     } catch (reason) {
       setError(errorMessage(reason));
+      return false;
     } finally {
       setBusy(false);
     }
   }
 
-  async function saveText() {
-    if (!dirty) return;
-    const saved = await save<Task>(`/tasks/${task.id}`, 'PATCH', { title, description });
-    setTask(saved);
-    setTitle(saved.title);
-    setDescription(saved.description);
-    onChange();
-  }
-
-  async function addFiles(files: File[]) {
-    if (!files.length || disabled) return;
-    setUploading(true);
+  function queueFiles(files: File[]) {
+    if (!files.length || busy) return;
     setError('');
     setNotice('');
+    if (pendingFiles.length + files.length > 20) {
+      setError('За одно сохранение можно добавить до 20 файлов.');
+      return;
+    }
+    const largeFile = files.find((file) => file.size >= 500 * 1024 * 1024);
+    if (largeFile) {
+      setError(`Файл «${largeFile.name}» превышает допустимый размер.`);
+      return;
+    }
+    setPendingFiles([...pendingFiles, ...files.map((file) => ({ id: crypto.randomUUID(), file }))]);
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !title.trim() || (task && !dirty)) return;
+    setSaving(true);
     try {
-      setTask(await upload(task.id, files));
-      onChange();
-    } catch (reason) {
-      setError(errorMessage(reason));
+      await runAction(async () => {
+        const saved = await saveTask(task?.id, { title, description, columnId }, pendingFiles.map(({ file }) => file));
+        setTask(saved);
+        setTitle(saved.title);
+        setDescription(saved.description);
+        setColumnId(saved.columnId);
+        setPendingFiles([]);
+        setNotice('Задача сохранена.');
+        onChange();
+      });
     } finally {
-      setUploading(false);
+      setSaving(false);
     }
   }
 
   return (
     <Modal
       wide
-      title="Задача"
+      title={task ? 'Задача' : 'Новая задача'}
       onClose={close}
-      actions={(
+      actions={task && (
         <button
           type="button"
           className="button secondary"
-          aria-expanded={exportOpen}
-          disabled={disabled || !title.trim()}
-          onClick={() => {
-            if (exportOpen) {
-              setExportOpen(false);
-            } else {
-              void runAction(async () => {
-                await saveText();
-                setExportOpen(true);
-              });
-            }
-          }}
+          aria-expanded={canExport && exportOpen}
+          title={!canExport ? 'Сохраните изменения перед экспортом' : undefined}
+          disabled={busy || !canExport}
+          onClick={() => setExportOpen(!exportOpen)}
         >
           <Download size={16} /> Экспорт <ChevronDown size={14} />
         </button>
       )}
     >
+      {task && canExport && exportOpen && (
+        <section className="export-panel" aria-label="Форматы экспорта">
+          <button className="button secondary" disabled={busy} onClick={() => {
+            void runAction(async () => {
+              const markdown = await exportMarkdown(task.id);
+              try {
+                await navigator.clipboard.writeText(markdown);
+                setClipboardFallback('');
+                setNotice('Markdown скопирован.');
+              } catch {
+                setClipboardFallback(markdown);
+              }
+            });
+          }}><Copy size={16} /> Скопировать Markdown</button>
+          <a className="button secondary" href={`/api/tasks/${task.id}/export/zip`} download>
+            <Download size={16} /> Скачать ZIP с вложениями
+          </a>
+          {clipboardFallback && <textarea className="clipboard-fallback" rows={5} value={clipboardFallback} readOnly aria-label="Markdown для копирования" onFocus={(event) => event.target.select()} />}
+        </section>
+      )}
       <div className="task-modal-content">
-        {exportOpen && (
-          <section className="export-panel" aria-label="Форматы экспорта">
-            <button className="button secondary" disabled={disabled} onClick={() => {
-              void runAction(async () => {
-                await saveText();
-                const markdown = await exportMarkdown(task.id);
-                try {
-                  await navigator.clipboard.writeText(markdown);
-                  setClipboardFallback('');
-                  setNotice('Markdown скопирован.');
-                } catch {
-                  setClipboardFallback(markdown);
-                }
-              });
-            }}><Copy size={16} /> Скопировать Markdown</button>
-            <button className="button secondary" disabled={disabled} onClick={() => {
-              void runAction(async () => {
-                await saveText();
-                const link = document.createElement('a');
-                link.href = `/api/tasks/${task.id}/export/zip`;
-                link.download = '';
-                link.click();
-              });
-            }}><Download size={16} /> Скачать ZIP с вложениями</button>
-            {clipboardFallback && <textarea className="clipboard-fallback" rows={5} value={clipboardFallback} readOnly aria-label="Markdown для копирования" onFocus={(event) => event.target.select()} />}
-          </section>
-        )}
-        <form className="task-fields" onSubmit={(event) => {
-          event.preventDefault();
-          void runAction(async () => { await saveText(); setNotice('Задача сохранена.'); });
-        }}>
+        <form id={formId} className="task-fields" onSubmit={(event) => { void submit(event); }}>
           <label className="task-title-label">
             Название
-            <input className="task-title-input" value={title} disabled={disabled} maxLength={180} required onChange={(event) => setTitle(event.target.value)} />
+            <input className="task-title-input" value={title} disabled={busy} maxLength={180} autoFocus required onChange={(event) => setTitle(event.target.value)} />
           </label>
           <label className="move-field">
             Колонка
-            <select value={task.columnId} disabled={disabled} onChange={(event) => {
-              const columnId = event.target.value;
-              void runAction(async () => {
-                setTask(await save<Task>(`/tasks/${task.id}/position`, 'PATCH', { columnId, beforeId: null }));
-                onChange();
-              });
-            }}>
+            <select value={columnId} disabled={busy} onChange={(event) => setColumnId(event.target.value)}>
               {columns.map((column) => <option key={column.id} value={column.id}>{column.name}</option>)}
             </select>
           </label>
           <div className="description-header">
-            <label htmlFor="task-description">Описание</label>
+            <label htmlFor={descriptionId}>Описание</label>
             <div className="segmented" role="group" aria-label="Режим описания">
               <button type="button" aria-pressed={view === 'edit'} onClick={() => setView('edit')}>Текст</button>
               <button type="button" aria-pressed={view === 'preview'} onClick={() => setView('preview')}>Просмотр</button>
             </div>
           </div>
           {view === 'edit'
-            ? <textarea id="task-description" rows={5} disabled={disabled} maxLength={100000} value={description} placeholder="Что нужно сделать?" onChange={(event) => setDescription(event.target.value)} />
-            : <div className="markdown" id="task-description">{description.trim() ? <ReactMarkdown skipHtml components={{
+            ? <textarea id={descriptionId} rows={9} disabled={busy} maxLength={100000} value={description} placeholder="Что нужно сделать?" onChange={(event) => setDescription(event.target.value)} />
+            : <div className="markdown" id={descriptionId}>{description.trim() ? <ReactMarkdown skipHtml components={{
               a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
               img: ({ alt }) => <span>{alt}</span>,
             }}>{description}</ReactMarkdown> : <p>Описание пока пустое.</p>}</div>}
-          <div className="task-save-row">
-            <button className="button primary" disabled={disabled || !dirty || !title.trim()}>Сохранить</button>
-          </div>
         </form>
 
-        <section className="attachments">
-          <div className="attachments-header">
-            <h3>Вложения <span>{task.attachments.length || ''}</span></h3>
-            <button className="button secondary" disabled={disabled} onClick={() => fileInput.current?.click()}>
-              <Paperclip size={16} /> Добавить файлы
-            </button>
-            <input type="file" ref={fileInput} accept="image/*,video/*,audio/*" multiple hidden onChange={(event) => {
-              const files = Array.from(event.currentTarget.files ?? []);
-              event.currentTarget.value = '';
-              void addFiles(files);
-            }} />
-          </div>
-          {task.attachments.length > 0 && <div className="attachment-grid">
-            {task.attachments.map((item) => (
-              <AttachmentCard key={item.id} file={item} disabled={disabled} onCaption={(caption) => {
-                void runAction(async () => {
-                  setTask(await save<Task>(`/attachments/${item.id}`, 'PATCH', { caption }));
-                });
-              }} onRemove={() => {
-                if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
-                void runAction(async () => {
-                  await removeAttachment(item.id);
-                  setTask(await get<Task>(`/tasks/${task.id}`));
-                  onChange();
-                });
-              }} />
-            ))}
-          </div>}
+        <section className="attachments" aria-label="Материалы задачи">
+          <h3>Материалы</h3>
+          <input type="file" ref={fileInput} accept="image/*,video/*,audio/*" multiple hidden onChange={(event) => {
+            const files = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = '';
+            queueFiles(files);
+          }} />
           <div
             className={`file-drop${dropActive ? ' file-drop-active' : ''}`}
             onDragOver={(event) => {
-              if (disabled || !event.dataTransfer.types.includes('Files')) return;
+              if (!event.dataTransfer.types.includes('Files')) return;
               event.preventDefault();
-              setDropActive(true);
+              event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+              if (!busy) setDropActive(true);
             }}
-            onDragLeave={() => setDropActive(false)}
+            onDragLeave={(event) => {
+              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropActive(false);
+            }}
             onDrop={(event) => {
               event.preventDefault();
               setDropActive(false);
-              void addFiles(Array.from(event.dataTransfer.files));
+              queueFiles(Array.from(event.dataTransfer.files));
             }}
           >
-            <Upload size={17} aria-hidden="true" />
-            {uploading ? 'Загружаю файлы…' : 'Перетащите сюда фото, видео или аудио'}
+            <Upload size={20} aria-hidden="true" />
+            <p>Перетащите сюда фото, видео или аудио</p>
+            <button className="button secondary" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+              Выбрать файлы
+            </button>
           </div>
+          {pendingFiles.length > 0 && (
+            <section className="attachment-section" aria-label="Новые файлы к сохранению">
+              <h4>К сохранению <span>{pendingFiles.length}</span></h4>
+              <ul className="queued-files">
+                {pendingFiles.map(({ id, file }) => (
+                  <li className="queued-file" key={id}>
+                    <Paperclip size={15} aria-hidden="true" />
+                    <span title={file.name}>{file.name}</span>
+                    <button className="icon-button" aria-label={`Убрать из очереди ${file.name}`} disabled={busy} onClick={() => {
+                      setPendingFiles(pendingFiles.filter((pending) => pending.id !== id));
+                      setError('');
+                    }}><X size={16} /></button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {task && (
+            <section className="attachment-section" aria-label="Сохранённые файлы">
+              <h4>Сохранённые файлы <span>{task.attachments.length}</span></h4>
+              {task.attachments.length ? (
+                <div className="attachment-list">
+                  {task.attachments.map((item) => (
+                    <AttachmentCard key={item.id} file={item} disabled={busy} onCaption={(caption) => runAction(async () => {
+                      const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { caption });
+                      setTask({ ...task, attachments: updated.attachments });
+                    })} onRemove={() => {
+                      if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
+                      void runAction(async () => {
+                        await removeAttachment(item.id);
+                        setTask({ ...task, attachments: task.attachments.filter((file) => file.id !== item.id) });
+                        onChange();
+                      });
+                    }} />
+                  ))}
+                </div>
+              ) : <p className="attachment-empty">Пока нет сохранённых файлов.</p>}
+            </section>
+          )}
         </section>
-        <ErrorMessage text={error} />
-        {notice && <p className="success" role="status">{notice}</p>}
       </div>
+      <footer className="task-footer">
+        <div className="task-feedback">
+          <ErrorMessage text={error} />
+          {notice && <p className="success" role="status">{notice}</p>}
+        </div>
+        <div className="form-actions">
+          <button type="button" className="button secondary" disabled={busy} onClick={close}>Закрыть карточку</button>
+          <button className="button primary" form={formId} disabled={busy || !dirty || !title.trim()}>
+            {saving ? 'Сохраняю…' : 'Сохранить'}
+          </button>
+        </div>
+      </footer>
     </Modal>
   );
 }
@@ -216,7 +245,7 @@ export function TaskEditor({ initialTask, columns, onChange, onClose }: {
 function AttachmentCard({ file, disabled, onCaption, onRemove }: {
   file: Attachment;
   disabled: boolean;
-  onCaption: (caption: string) => void;
+  onCaption: (caption: string) => Promise<boolean>;
   onRemove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -227,16 +256,13 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
   const video = file.mime.startsWith('video/');
   const FileType = image ? FileImage : video ? FileVideo : FileAudio;
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!disabled) {
-      onCaption(caption);
-      setEditing(false);
-    }
+    if (!disabled && await onCaption(caption)) setEditing(false);
   }
 
   return (
-    <article className="attachment-card">
+    <article className={`attachment-card${!image && !video ? ' audio-attachment' : ''}`}>
       <div className={`media-preview${!image && !video ? ' audio-preview' : ''}`}>
         {previewError ? <FileType size={28} aria-label="Предпросмотр недоступен" />
           : image ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={file.caption || file.filename} loading="lazy" onError={() => setPreviewError(true)} /></a>
@@ -252,7 +278,7 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
         </div>
         {previewError && <p>Оригинал доступен для скачивания.</p>}
         {editing ? (
-          <form className="caption-form" onSubmit={submit}>
+          <form className="caption-form" onSubmit={(event) => { void submit(event); }}>
             <input value={caption} maxLength={500} autoFocus onChange={(event) => setCaption(event.target.value)} aria-label="Подпись к вложению" />
             <button className="button secondary" disabled={disabled}>Сохранить</button>
           </form>
