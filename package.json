@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "node --watch server/index.mjs --dev",
+    "test": "node --test",
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.mjs"
   },

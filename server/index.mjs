@@ -143,7 +143,7 @@ api.get('/attachments/:id', (request, response) => {
     'Content-Security-Policy': "default-src 'none'; sandbox",
   });
   if (request.query.download === '1') response.attachment(file.filename).type(file.mime);
-  response.sendFile(join(fileDirectory, file.storedName));
+  response.sendFile(file.storedName, { root: fileDirectory });
 });
 api.patch('/attachments/:id', (request, response) => {
   const caption = readText(request.body?.caption, 'Подпись', 500);
