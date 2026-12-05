@@ -21,7 +21,7 @@ export function taskBundle(task) {
     `**Статус** — ${escapeMarkdown(task.column.name)}`,
   ];
 
-  if (task.description.trim()) lines.push('', '## Описание', '', task.description.trim());
+  if (task.description.trim()) lines.push('', '## Описание', '', task.description);
   if (files.length) {
     lines.push('', '## Вложения', '');
     for (const file of files) {

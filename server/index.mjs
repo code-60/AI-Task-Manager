@@ -90,7 +90,8 @@ api.post('/columns/:id/tasks', (request, response) => {
 api.get('/tasks/:id', (request, response) => response.json(store.taskDetails(request.params.id)));
 api.patch('/tasks/:id', (request, response) => {
   const title = readText(request.body?.title, 'Название задачи', 180, true);
-  const description = readText(request.body?.description, 'Описание задачи', 100_000);
+  const description = typeof request.body?.description === 'string' ? request.body.description : '';
+  if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
   response.json(store.editTask(request.params.id, { title, description }));
 });
 api.patch('/tasks/:id/position', (request, response) => {
