@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import multer from 'multer';
+import { getSchema } from '@tiptap/core';
+import { NoteAttachment, NoteText } from '../shared/note-schema.ts';
 import { sendZip, taskBundle } from './export.mjs';
 import { openStore, projectColors, RequestError } from './store.mjs';
 
@@ -12,6 +14,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataPath = resolve(process.env.AI_TASK_DATA_DIR || join(root, '.data'));
 const fileDirectory = join(dataPath, 'attachments');
 const serverPort = Number(process.env.AI_TASK_PORT ?? 4317);
+const noteSchema = getSchema([NoteText, NoteAttachment]);
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const allowedMedia = new Set([
   'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif',
@@ -135,16 +139,23 @@ const uploadTask = multer({
   ...uploadOptions,
   limits: { ...uploadOptions.limits, fields: 1, fieldSize: 1024 * 1024 },
 }).array('files', 20);
+const uploadNote = multer({
+  ...uploadOptions,
+  fileFilter: undefined,
+  limits: { ...uploadOptions.limits, fields: 1, fieldSize: 1024 * 1024 },
+}).array('files', 20);
+
+function formDetails(request, message) {
+  if (!request.is('multipart/form-data')) return request.body;
+  try {
+    return JSON.parse(request.body?.details);
+  } catch {
+    throw new RequestError(400, message);
+  }
+}
 
 function taskFields(request) {
-  let body = request.body;
-  if (request.is('multipart/form-data')) {
-    try {
-      body = JSON.parse(body?.details);
-    } catch {
-      throw new RequestError(400, 'Данные задачи повреждены.');
-    }
-  }
+  const body = formDetails(request, 'Данные задачи повреждены.');
   const title = readText(body?.title, 'Название задачи', 180, true);
   const description = typeof body?.description === 'string' ? body.description : '';
   if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
@@ -184,15 +195,20 @@ api.post('/tasks/:id/attachments', (request, _response, next) => {
   const updated = withUploadedFiles(request, (files) => store.addAttachments(request.params.id, files));
   response.status(201).json(updated);
 });
-api.get('/attachments/:id', (request, response) => {
-  const file = store.attachment(request.params.id);
+function sendAttachment(response, file, download) {
+  const inline = allowedMedia.has(file.mime);
+  const mime = inline ? file.mime : 'application/octet-stream';
+  if (download || !inline) response.attachment(file.filename);
   response.set({
-    'Content-Type': file.mime,
+    'Content-Type': mime,
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
   });
-  if (request.query.download === '1') response.attachment(file.filename).type(file.mime);
   response.sendFile(file.storedName, { root: fileDirectory });
+}
+
+api.get('/attachments/:id', (request, response) => {
+  sendAttachment(response, store.attachment(request.params.id), request.query.download === '1');
 });
 api.patch('/attachments/:id', (request, response) => {
   const caption = readText(request.body?.caption, 'Подпись', 500);
@@ -202,6 +218,61 @@ api.delete('/attachments/:id', (request, response) => {
   store.removeAttachment(request.params.id);
   removeQueuedFiles();
   response.status(204).end();
+});
+
+function checkedNoteContent(value) {
+  try {
+    if (value?.type !== 'doc') throw new Error('Expected document');
+    const document = noteSchema.nodeFromJSON(value);
+    document.check();
+    const referencedFiles = new Set();
+    document.descendants((node) => {
+      if (node.type.name !== NoteAttachment.name) return;
+      if (typeof node.attrs.id !== 'string' || !uuid.test(node.attrs.id)) throw new Error('Invalid attachment');
+      referencedFiles.add(node.attrs.id);
+    });
+    return {
+      content: JSON.stringify(document.toJSON()),
+      excerpt: document.textBetween(0, document.content.size, ' ').replace(/\s+/g, ' ').trim().slice(0, 200),
+      referencedFiles,
+    };
+  } catch {
+    throw new RequestError(400, 'Проверьте содержимое заметки и вложения.');
+  }
+}
+
+function saveNote(request, response, creating) {
+  const saved = withUploadedFiles(request, (files) => {
+    const body = formDetails(request, 'Данные заметки повреждены.');
+    const id = creating ? body?.id : request.params.noteId;
+    if (typeof id !== 'string' || !uuid.test(id)) throw new RequestError(400, 'Некорректный идентификатор заметки.');
+    const title = readText(body?.title, 'Название заметки', 160, true);
+    const fields = checkedNoteContent(body?.content);
+    const ids = body?.attachmentIds ?? [];
+    if (!Array.isArray(ids) || ids.length !== files.length || new Set(ids).size !== ids.length ||
+        ids.some((id) => typeof id !== 'string' || !uuid.test(id))) {
+      throw new RequestError(400, 'Проверьте список прикреплённых файлов.');
+    }
+    return store.saveNote(request.params.id, id, { title, ...fields },
+      files.map((file, index) => ({ ...file, id: ids[index] })), creating);
+  });
+  removeQueuedFiles();
+  response.status(creating ? 201 : 200).json(saved);
+}
+
+api.get('/projects/:id/notes', (request, response) => response.json(store.notes(request.params.id)));
+api.post('/projects/:id/notes', uploadNote, (request, response) => saveNote(request, response, true));
+api.get('/projects/:id/notes/:noteId', (request, response) => {
+  response.json(store.noteDetails(request.params.id, request.params.noteId));
+});
+api.patch('/projects/:id/notes/:noteId', uploadNote, (request, response) => saveNote(request, response, false));
+api.delete('/projects/:id/notes/:noteId', (request, response) => {
+  store.removeNote(request.params.id, request.params.noteId);
+  removeQueuedFiles();
+  response.status(204).end();
+});
+api.get('/note-attachments/:id', (request, response) => {
+  sendAttachment(response, store.noteAttachment(request.params.id), request.query.download === '1');
 });
 
 api.get('/tasks/:id/export/:format', (request, response) => {

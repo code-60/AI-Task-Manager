@@ -1,9 +1,16 @@
-import { useEffect, useState, type DragEvent, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
 import { Archive, ArchiveRestore, Check, Circle, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
 import { errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor } from './task';
+
+const NotesScreen = lazy(() => import('./notes'));
+type ProjectTab = 'tasks' | 'notes';
+
+function projectTab(): ProjectTab {
+  return new URLSearchParams(window.location.search).get('tab') === 'notes' ? 'notes' : 'tasks';
+}
 
 export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDeleted: () => void }) {
   const [board, setBoard] = useState<Board>();
@@ -15,6 +22,7 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
   const [dragging, setDragging] = useState<string>();
   const [target, setTarget] = useState<{ columnId: string; beforeId: string | null }>();
   const [moving, setMoving] = useState(false);
+  const [tab, setTab] = useState(projectTab);
 
   useEffect(() => {
     let current = true;
@@ -23,6 +31,20 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       .catch((reason) => { if (current) setError(errorMessage(reason)); });
     return () => { current = false; };
   }, [id]);
+
+  useEffect(() => {
+    const syncTab = () => setTab(projectTab());
+    window.addEventListener('popstate', syncTab);
+    return () => window.removeEventListener('popstate', syncTab);
+  }, []);
+
+  function switchTab(event: MouseEvent<HTMLAnchorElement>, next: ProjectTab) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (next === tab) return;
+    window.history.pushState(null, '', event.currentTarget.href);
+    setTab(next);
+  }
 
   async function refresh() {
     try {
@@ -92,13 +114,17 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
           </div>
         </div>
         <div className="board-actions">
-          <button className="button secondary" onClick={() => setArchiveOpen(true)}><Archive size={17} /> Архив</button>
+          {tab === 'tasks' && <button className="button secondary" onClick={() => setArchiveOpen(true)}><Archive size={17} /> Архив</button>}
           <button className="button secondary settings-button" onClick={() => setProjectEditor(true)} aria-label="Настройки проекта"><SlidersHorizontal size={17} /></button>
-          <button className="button primary" onClick={() => setColumnEditor('new')}><Plus size={17} /> Колонка</button>
+          {tab === 'tasks' && <button className="button primary" onClick={() => setColumnEditor('new')}><Plus size={17} /> Колонка</button>}
         </div>
       </div>
+      <nav className="project-tabs" aria-label="Разделы проекта">
+        <a href={`/projects/${id}`} aria-current={tab === 'tasks' ? 'page' : undefined} onClick={(event) => switchTab(event, 'tasks')}>Tasks</a>
+        <a href={`/projects/${id}?tab=notes`} aria-current={tab === 'notes' ? 'page' : undefined} onClick={(event) => switchTab(event, 'notes')}>Notes</a>
+      </nav>
       <ErrorMessage text={error} />
-      <div className="board-scroll">
+      {tab === 'tasks' ? <div className="board-scroll">
         <div className="board" aria-label="Доска задач">
           {board.columns.map((column, index) => (
             <section
@@ -145,7 +171,11 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
             </section>
           ))}
         </div>
-      </div>
+      </div> : (
+        <Suspense fallback={<p className="loading" role="status">Загрузка заметок…</p>}>
+          <NotesScreen projectId={id} />
+        </Suspense>
+      )}
       {projectEditor && (
         <ProjectEditor
           project={board.project}

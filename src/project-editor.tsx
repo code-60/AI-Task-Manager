@@ -53,7 +53,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     return (
       <Modal title="Удалить проект?" onClose={cancelDelete}>
         <form className="editor-form project-delete-confirmation" onSubmit={deleteProject}>
-          <p>Проект <strong>«{project.name}»</strong>, все его карточки, архив и вложения будут удалены окончательно.</p>
+          <p>Проект <strong>«{project.name}»</strong>, все его карточки, архив, заметки и вложения будут удалены окончательно.</p>
           <ErrorMessage text={error} />
           <div className="form-actions">
             <button type="button" className="button secondary" autoFocus onClick={cancelDelete} disabled={busy}>Отмена</button>
@@ -83,7 +83,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
         <ErrorMessage text={error} />
         <div className="form-actions project-editor-actions">
           {project && onDeleted && (
-            <button type="button" className="button quiet project-delete" disabled={busy} onClick={() => {
+            <button type="button" className="button quiet delete-action" disabled={busy} onClick={() => {
               setError('');
               setConfirmDelete(true);
             }}>Удалить проект</button>

@@ -63,9 +63,29 @@ export function openStore(filename) {
       storedName TEXT PRIMARY KEY
     );
 
+    CREATE TABLE IF NOT EXISTS notes (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL REFERENCES projects(id),
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      excerpt TEXT NOT NULL,
+      updatedAt INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS note_attachments (
+      id TEXT PRIMARY KEY,
+      noteId TEXT NOT NULL REFERENCES notes(id),
+      filename TEXT NOT NULL,
+      storedName TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      size INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS columns_by_project ON columns(projectId, position);
     CREATE INDEX IF NOT EXISTS tasks_by_column ON tasks(columnId, position);
     CREATE INDEX IF NOT EXISTS attachments_by_task ON attachments(taskId);
+    CREATE INDEX IF NOT EXISTS notes_by_project ON notes(projectId, updatedAt);
+    CREATE INDEX IF NOT EXISTS note_attachments_by_note ON note_attachments(noteId);
   `);
 
   const all = (sql, ...parameters) => db.prepare(sql).all(...parameters);
@@ -187,6 +207,21 @@ export function openStore(filename) {
     for (const { storedName } of files) insert.run(storedName);
   }
 
+  function note(projectId, id) {
+    const selected = get('SELECT * FROM notes WHERE id = ? AND projectId = ?', id, projectId);
+    if (!selected) throw new RequestError(404, 'Заметка не найдена.');
+    return selected;
+  }
+
+  function noteAttachments(id) {
+    return all('SELECT * FROM note_attachments WHERE noteId = ? ORDER BY rowid', id);
+  }
+
+  function noteDetails(projectId, id) {
+    const selected = note(projectId, id);
+    return { ...selected, content: JSON.parse(selected.content), attachments: noteAttachments(id).map(publicAttachment) };
+  }
+
   return {
     close: () => db.close(),
     projects: () => all(`
@@ -224,11 +259,90 @@ export function openStore(filename) {
           RETURNING storedName
         `, id);
         queueFileDeletions(files);
+        queueFileDeletions(all(`
+          DELETE FROM note_attachments WHERE noteId IN (SELECT id FROM notes WHERE projectId = ?)
+          RETURNING storedName
+        `, id));
+        run('DELETE FROM notes WHERE projectId = ?', id);
         run('DELETE FROM tasks WHERE columnId IN (SELECT id FROM columns WHERE projectId = ?)', id);
         run('DELETE FROM columns WHERE projectId = ?', id);
         run('DELETE FROM projects WHERE id = ?', id);
       });
     },
+
+    notes(projectId) {
+      project(projectId);
+      return all(`
+        SELECT id, title, excerpt, updatedAt FROM notes WHERE projectId = ?
+        ORDER BY updatedAt DESC, rowid DESC
+      `, projectId);
+    },
+
+    noteDetails,
+
+    saveNote(projectId, id, fields, files, creating) {
+      return transaction(() => {
+        if (creating) {
+          project(projectId);
+          const existing = get('SELECT projectId FROM notes WHERE id = ?', id);
+          if (existing) {
+            if (existing.projectId !== projectId) throw new RequestError(409, 'Заметка с таким идентификатором уже есть.');
+            queueFileDeletions(files);
+            return noteDetails(projectId, id);
+          }
+        } else {
+          note(projectId, id);
+        }
+
+        const previousFiles = new Map(noteAttachments(id).map((file) => [file.id, file]));
+        const incomingFiles = new Map(files.map((file) => [file.id, file]));
+        const { title, content, excerpt, referencedFiles } = fields;
+        for (const id of referencedFiles) {
+          if (!previousFiles.has(id) && !incomingFiles.has(id)) {
+            throw new RequestError(400, 'В заметке есть недоступное вложение.');
+          }
+        }
+        for (const file of files) {
+          if (!referencedFiles.has(file.id)) throw new RequestError(400, 'Вложение должно быть вставлено в заметку.');
+          if (!previousFiles.has(file.id) && get('SELECT id FROM note_attachments WHERE id = ?', file.id)) {
+            throw new RequestError(409, 'Вложение уже есть в другой заметке.');
+          }
+        }
+
+        if (creating) {
+          run('INSERT INTO notes (id, projectId, title, content, excerpt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)',
+            id, projectId, title, content, excerpt, Date.now());
+        } else {
+          run('UPDATE notes SET title = ?, content = ?, excerpt = ?, updatedAt = ? WHERE id = ?',
+            title, content, excerpt, Date.now(), id);
+        }
+        const insert = db.prepare(`
+          INSERT INTO note_attachments (id, noteId, filename, storedName, mime, size) VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const file of files) {
+          if (previousFiles.has(file.id)) queueFileDeletions([file]);
+          else insert.run(file.id, id, file.filename, file.storedName, file.mime, file.size);
+        }
+        for (const file of previousFiles.values()) {
+          if (!referencedFiles.has(file.id)) {
+            queueFileDeletions([file]);
+            run('DELETE FROM note_attachments WHERE id = ?', file.id);
+          }
+        }
+        return noteDetails(projectId, id);
+      });
+    },
+
+    removeNote(projectId, id) {
+      transaction(() => {
+        const existing = get('SELECT id FROM notes WHERE id = ? AND projectId = ?', id, projectId);
+        if (!existing) return;
+        queueFileDeletions(all('DELETE FROM note_attachments WHERE noteId = ? RETURNING storedName', id));
+        run('DELETE FROM notes WHERE id = ?', id);
+      });
+    },
+
+    noteAttachment: (id) => requireRow('note_attachments', id, 'Файл не найден.'),
 
     board(id) {
       const selected = project(id);

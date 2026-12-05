@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -214,4 +215,64 @@ test('removes only the selected project and all its task attachments', { timeout
   assert.equal(file.status, 200);
   assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
   assert.equal((await readdir(join(dataDirectory, 'attachments'))).length, 1);
+});
+
+test('saves formatted notes with inline files and removes their files on edit and deletion', { timeout: 20_000 }, async (context) => {
+  const { base, create, project, dataDirectory } = await startServer(context);
+  const path = '/projects/' + project.id + '/notes';
+  const photo = randomUUID();
+  const document = randomUUID();
+  const id = randomUUID();
+  const paragraph = {
+    type: 'paragraph',
+    content: [{ type: 'text', text: 'Important detail', marks: [{ type: 'bold' }] }],
+  };
+  const media = (id) => ({ type: 'noteAttachment', attrs: { id } });
+  const content = { type: 'doc', content: [paragraph, media(photo), media(document)] };
+  const fileDir = join(dataDirectory, 'attachments');
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const form = new FormData();
+    form.append('details', JSON.stringify({ id, title: 'Project notes', content, attachmentIds: [photo, document] }));
+    form.append('files', new Blob([png], { type: 'image/png' }), 'фото.png');
+    form.append('files', new Blob(['<h1>Download only</h1>'], { type: 'text/html' }), 'reference.html');
+    const response = await fetch(base + path, { method: 'POST', body: form });
+    assert.equal(response.status, 201, await response.clone().text());
+    const note = await response.json();
+    assert.deepEqual(note.content, content);
+    assert.deepEqual(note.attachments.map(({ id }) => id), [photo, document]);
+    assert.equal((await readdir(fileDir)).length, 2);
+  }
+  const [listed] = await (await fetch(base + path)).json();
+  assert.equal(listed.excerpt, 'Important detail');
+  const photoResponse = await fetch(base + '/note-attachments/' + photo);
+  assert.equal(photoResponse.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await photoResponse.arrayBuffer()), png);
+  const documentResponse = await fetch(base + '/note-attachments/' + document);
+  assert.match(documentResponse.headers.get('content-disposition'), /^attachment;/);
+  assert.equal(documentResponse.headers.get('content-type'), 'application/octet-stream');
+
+  const other = await create('/projects', { name: 'Another project' });
+  const otherPath = '/projects/' + other.id + '/notes';
+  assert.equal((await fetch(base + otherPath + '/' + id)).status, 404);
+  const unauthorizedAttachment = await fetch(base + otherPath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: randomUUID(), title: 'Other note', content }),
+  });
+  assert.equal(unauthorizedAttachment.status, 400);
+
+  const update = await fetch(base + path + '/' + id, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Edited note', content: { type: 'doc', content: [paragraph, media(document)] } }),
+  });
+  assert.equal(update.status, 200);
+  assert.deepEqual((await update.json()).attachments.map(({ id }) => id), [document]);
+  assert.equal((await fetch(base + '/note-attachments/' + photo)).status, 404);
+  assert.equal((await readdir(fileDir)).length, 1);
+  assert.equal((await fetch(base + '/projects/' + project.id, { method: 'DELETE' })).status, 204);
+  assert.equal((await fetch(base + path + '/' + id)).status, 404);
+  assert.equal((await fetch(base + '/note-attachments/' + document)).status, 404);
+  assert.deepEqual(await readdir(fileDir), []);
 });

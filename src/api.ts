@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core';
+
 export const colors = [
   { value: 'clay', name: 'Терракота' },
   { value: 'sage', name: 'Шалфей' },
@@ -59,6 +61,20 @@ export interface Board {
   columns: Column[];
 }
 
+export interface NoteSummary {
+  id: string;
+  title: string;
+  excerpt: string;
+  updatedAt: number;
+}
+
+export type NoteFile = Pick<Attachment, 'id' | 'filename' | 'mime' | 'size'>;
+
+export interface Note extends NoteSummary {
+  content: JSONContent;
+  attachments: NoteFile[];
+}
+
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(`/api${path}`, init);
   if (!response.ok) {
@@ -101,6 +117,28 @@ export async function removeAttachment(id: string) {
 
 export async function removeProject(id: string) {
   await request(`/projects/${id}`, { method: 'DELETE' });
+}
+
+export async function saveNote(
+  projectId: string,
+  id: string,
+  creating: boolean,
+  fields: Pick<Note, 'title' | 'content'>,
+  attachments: { id: string; file: File }[],
+): Promise<Note> {
+  const path = `/projects/${projectId}/notes${creating ? '' : `/${id}`}`;
+  const method = creating ? 'POST' : 'PATCH';
+  const details = { id, ...fields, attachmentIds: attachments.map(({ id }) => id) };
+  if (!attachments.length) return save<Note>(path, method, details);
+
+  const body = new FormData();
+  body.append('details', JSON.stringify(details));
+  for (const { file } of attachments) body.append('files', file);
+  return (await request(path, { method, body })).json();
+}
+
+export async function removeNote(projectId: string, id: string) {
+  await request(`/projects/${projectId}/notes/${id}`, { method: 'DELETE' });
 }
 
 export async function setTaskArchived(id: string, archived: boolean) {

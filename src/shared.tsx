@@ -6,12 +6,13 @@ export function ProjectGlyph({ color, large = false }: { color: ProjectColor; la
   return <span className={`project-glyph tone-${color}${large ? ' project-glyph-large' : ''}`}><Layers2 size={large ? 24 : 19} aria-hidden="true" /></span>;
 }
 
-export function Modal({ title, children, onClose, wide = false, actions }: {
+export function Modal({ title, children, onClose, wide = false, actions, className }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   wide?: boolean;
   actions?: ReactNode;
+  className?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -25,7 +26,7 @@ export function Modal({ title, children, onClose, wide = false, actions }: {
     <dialog
       ref={dialog}
       aria-labelledby={titleId}
-      className={wide ? 'modal modal-wide' : 'modal'}
+      className={['modal', wide && 'modal-wide', className].filter(Boolean).join(' ')}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
