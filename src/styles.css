@@ -524,6 +524,28 @@ textarea { resize: vertical; }
 .archive-row p { margin-top: 4px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .archive-row .button { min-height: 34px; font-size: 13px; padding: 5px 9px; }
 
+.agent-settings { display: grid; justify-items: start; gap: 9px; padding-top: 13px; border-top: 1px solid var(--line); }
+.agent-settings label { width: 100%; }
+.agent-settings select { margin-top: 5px; }
+.agent-settings p { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.task-agent-state { color: var(--muted); font-size: 12px; font-weight: 580; }
+.task-agent-state.state-running { color: #875e20; }
+.task-agent-state.state-succeeded { color: #426340; }
+.task-agent-state.state-failed { color: #923229; }
+.agent-result {
+  display: grid;
+  gap: 9px;
+  margin: 15px 20px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.agent-result-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.agent-result-header > div { display: flex; align-items: baseline; gap: 8px; }
+.agent-result label { color: var(--muted); font-size: 12px; }
+.agent-result input { margin-top: 4px; }
+.agent-result pre { max-height: 250px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font-size: 13px; }
+
 .task-modal-content {
   display: grid;
   grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);

@@ -1,7 +1,7 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { errorMessage, exportMarkdown, removeAttachment, save, saveTask, setTaskArchived, type Attachment, type Column, type Task } from './api';
+import { agentNames, agentStates, errorMessage, exportMarkdown, get, removeAttachment, save, saveTask, setTaskArchived, stopTaskAgent, type Attachment, type Column, type Task } from './api';
 import { ErrorMessage, Modal } from './shared';
 
 type PendingFile = { id: string; file: File };
@@ -32,6 +32,22 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
   const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
     || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0;
   const canExport = Boolean(task) && !dirty;
+  const taskId = task?.id;
+  const savedColumn = task?.columnId;
+  const agentState = task?.agentRun?.state;
+
+  useEffect(() => {
+    if (!taskId || (agentState !== 'queued' && agentState !== 'running')) return;
+    let current = true;
+    const timer = window.setInterval(() => {
+      void get<Task>(`/tasks/${taskId}`).then((fresh) => {
+        if (!current) return;
+        setTask((previous) => previous && { ...previous, columnId: fresh.columnId, agentRun: fresh.agentRun });
+        setColumnId((draft) => draft === savedColumn ? fresh.columnId : draft);
+      }).catch(() => {});
+    }, 1800);
+    return () => { current = false; window.clearInterval(timer); };
+  }, [taskId, savedColumn, agentState]);
 
   function close() {
     if (busy) return;
@@ -126,6 +142,29 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
             <Download size={16} /> Скачать ZIP с вложениями
           </a>
           {clipboardFallback && <textarea className="clipboard-fallback" rows={5} value={clipboardFallback} readOnly aria-label="Markdown для копирования" onFocus={(event) => event.target.select()} />}
+        </section>
+      )}
+      {task?.agentRun && (
+        <section className="agent-result" aria-label="Запуск агента">
+          <div className="agent-result-header">
+            <div>
+              <strong>{agentNames[task.agentRun.provider]}</strong>
+              <span className={`task-agent-state state-${task.agentRun.state}`} role="status">{agentStates[task.agentRun.state]}</span>
+            </div>
+            {(agentState === 'queued' || agentState === 'running') && (
+              <button type="button" className="button secondary" disabled={busy} onClick={() => {
+                void runAction(async () => {
+                  const fresh = await stopTaskAgent(task.id);
+                  setTask({ ...task, agentRun: fresh.agentRun });
+                  onChange();
+                });
+              }}>Остановить запуск</button>
+            )}
+          </div>
+          {task.agentRun.workspace && (
+            <label>Рабочая копия<input readOnly value={task.agentRun.workspace} onFocus={(event) => event.currentTarget.select()} /></label>
+          )}
+          {task.agentRun.message && <pre>{task.agentRun.message}</pre>}
         </section>
       )}
       <div className="task-modal-content">

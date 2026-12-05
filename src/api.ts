@@ -14,6 +14,33 @@ export interface ProjectFields {
   name: string;
   description: string;
   color: ProjectColor;
+  agent?: ProjectAgent | null;
+}
+
+export type AgentProvider = 'codex' | 'claude';
+
+export interface ProjectAgent {
+  provider: AgentProvider;
+  codeDirectory: string;
+}
+
+export const agentNames = { codex: 'Codex', claude: 'Claude Code' } as const;
+export const agentStates = {
+  queued: 'В очереди',
+  running: 'Агент работает',
+  succeeded: 'Агент завершил',
+  failed: 'Ошибка агента',
+  cancelled: 'Запуск остановлен',
+} as const;
+
+export type AgentState = keyof typeof agentStates;
+
+export interface AgentRun {
+  id: string;
+  provider: AgentProvider;
+  state: AgentState;
+  message: string;
+  workspace: string | null;
 }
 
 export interface Project extends ProjectFields {
@@ -35,11 +62,13 @@ export interface TaskSummary {
   title: string;
   columnId: string;
   attachmentCount: number;
+  agentState?: AgentState | null;
 }
 
 export interface Task extends Omit<TaskSummary, 'attachmentCount'> {
   description: string;
   attachments: Attachment[];
+  agentRun: AgentRun | null;
 }
 
 export interface ArchivedTask {
@@ -117,6 +146,15 @@ export async function removeAttachment(id: string) {
 
 export async function removeProject(id: string) {
   await request(`/projects/${id}`, { method: 'DELETE' });
+}
+
+export async function chooseCodeDirectory(): Promise<string | null> {
+  const result = await save<{ codeDirectory: string | null }>('/project-agent/folder', 'POST', {});
+  return result.codeDirectory;
+}
+
+export function stopTaskAgent(id: string) {
+  return save<Task>(`/tasks/${id}/agent/stop`, 'POST', {});
 }
 
 export async function saveNote(

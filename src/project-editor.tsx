@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { colors, errorMessage, removeProject, save, type Project, type ProjectFields } from './api';
+import { agentNames, chooseCodeDirectory, colors, errorMessage, removeProject, save, type AgentProvider, type Project, type ProjectFields } from './api';
 import { ErrorMessage, Modal } from './shared';
 
 export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
@@ -12,19 +12,37 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [provider, setProvider] = useState<AgentProvider | ''>(project?.agent?.provider ?? '');
+  const [codeDirectory, setCodeDirectory] = useState(project?.agent?.codeDirectory ?? '');
+  const [picking, setPicking] = useState(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || picking) return;
     setBusy(true);
     setError('');
     try {
-      const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', draft);
+      const agent = provider ? { provider, codeDirectory: codeDirectory.trim() } : null;
+      const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', { ...draft, agent });
       onSaved(result);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function pickFolder() {
+    if (busy || picking) return;
+    setPicking(true);
+    setError('');
+    try {
+      const directory = await chooseCodeDirectory();
+      if (directory) setCodeDirectory(directory);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPicking(false);
     }
   }
 
@@ -65,7 +83,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   }
 
   return (
-    <Modal title={project ? 'Настройки проекта' : 'Новый проект'} onClose={() => { if (!busy) onClose(); }}>
+    <Modal title={project ? 'Настройки проекта' : 'Новый проект'} onClose={() => { if (!busy && !picking) onClose(); }}>
       <form className="editor-form" onSubmit={submit}>
         <label>Название<input autoFocus required value={draft.name} maxLength={100} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
         <label>Описание<textarea value={draft.description} maxLength={500} rows={3} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
@@ -80,16 +98,34 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             ))}
           </div>
         </fieldset>
+        <div className="agent-settings">
+          <label>Исполнитель<select value={provider} disabled={busy || picking}
+            onChange={(event) => setProvider(event.target.value as AgentProvider | '')}>
+            <option value="">Вручную</option>
+            <option value="codex">{agentNames.codex}</option>
+            <option value="claude">{agentNames.claude}</option>
+          </select></label>
+          {provider && (
+            <>
+              <label>Папка с кодом<input required value={codeDirectory} placeholder="/Users/…/Projects/…"
+                disabled={busy || picking} onChange={(event) => setCodeDirectory(event.target.value)} /></label>
+              <button type="button" className="button secondary" disabled={busy || picking} onClick={() => { void pickFolder(); }}>
+                {picking ? 'Выбор папки…' : 'Выбрать папку'}
+              </button>
+              <p>Новые карточки в «К выполнению» запускаются автоматически. Исполнитель получает задачу, заметки и вложения и работает в отдельной копии кода.</p>
+            </>
+          )}
+        </div>
         <ErrorMessage text={error} />
         <div className="form-actions project-editor-actions">
           {project && onDeleted && (
-            <button type="button" className="button quiet delete-action" disabled={busy} onClick={() => {
+            <button type="button" className="button quiet delete-action" disabled={busy || picking} onClick={() => {
               setError('');
               setConfirmDelete(true);
             }}>Удалить проект</button>
           )}
-          <button type="button" className="button secondary" onClick={onClose} disabled={busy}>Отмена</button>
-          <button className="button primary" disabled={busy || !draft.name.trim()}>{project ? 'Сохранить' : 'Создать проект'}</button>
+          <button type="button" className="button secondary" onClick={onClose} disabled={busy || picking}>Отмена</button>
+          <button className="button primary" disabled={busy || picking || !draft.name.trim() || Boolean(provider && !codeDirectory.trim())}>{project ? 'Сохранить' : 'Создать проект'}</button>
         </div>
       </form>
     </Modal>

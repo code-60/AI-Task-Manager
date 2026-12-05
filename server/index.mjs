@@ -7,6 +7,7 @@ import express from 'express';
 import multer from 'multer';
 import { getSchema } from '@tiptap/core';
 import { NoteAttachment, NoteText } from '../shared/note-schema.ts';
+import { agentSettings, chooseCodeDirectory, createAgentWorker } from './agent-runner.mjs';
 import { sendZip, taskBundle } from './export.mjs';
 import { openStore, projectColors, RequestError } from './store.mjs';
 
@@ -29,6 +30,7 @@ const allowedMedia = new Set([
 
 mkdirSync(fileDirectory, { recursive: true, mode: 0o700 });
 const store = openStore(join(dataPath, 'tasks.sqlite'));
+const agentWorker = createAgentWorker(store, dataPath, fileDirectory);
 const app = express();
 const server = createServer(app);
 const api = express.Router();
@@ -74,27 +76,31 @@ function readText(value, label, length, required = false) {
   return text;
 }
 
-function projectFields(body) {
+async function projectFields(body) {
   const name = readText(body?.name, 'Название проекта', 100, true);
   const description = readText(body?.description, 'Описание проекта', 500);
   const color = body?.color ?? 'clay';
   if (!projectColors.includes(color)) throw new RequestError(400, 'Выберите цвет проекта.');
-  return { name, description, color };
+  return { name, description, color, agent: await agentSettings(body?.agent, dataPath) };
 }
 
 api.get('/projects', (_request, response) => response.json(store.projects()));
-api.post('/projects', (request, response) => {
-  response.status(201).json(store.createProject(projectFields(request.body)));
+api.post('/projects', async (request, response) => {
+  response.status(201).json(store.createProject(await projectFields(request.body)));
 });
 api.get('/projects/:id', (request, response) => response.json(store.board(request.params.id)));
 api.get('/projects/:id/archive', (request, response) => response.json(store.archivedTasks(request.params.id)));
-api.patch('/projects/:id', (request, response) => {
-  response.json(store.editProject(request.params.id, projectFields(request.body)));
+api.patch('/projects/:id', async (request, response) => {
+  response.json(store.editProject(request.params.id, await projectFields(request.body)));
 });
 api.delete('/projects/:id', (request, response) => {
   store.removeProject(request.params.id);
+  agentWorker.removeProject(request.params.id);
   removeQueuedFiles();
   response.status(204).end();
+});
+api.post('/project-agent/folder', async (_request, response) => {
+  response.json({ codeDirectory: await chooseCodeDirectory() });
 });
 
 api.post('/projects/:id/columns', (request, response) => {
@@ -106,10 +112,15 @@ api.patch('/columns/:id', (request, response) => {
   response.json(store.editColumn(request.params.id, name));
 });
 api.get('/tasks/:id', (request, response) => response.json(store.taskDetails(request.params.id)));
+api.post('/tasks/:id/agent/stop', (request, response) => {
+  agentWorker.cancel(store.stopAgentRun(request.params.id));
+  response.json(store.taskDetails(request.params.id));
+});
 api.patch('/tasks/:id/archive', (request, response) => {
   const archived = request.body?.archived;
   if (typeof archived !== 'boolean') throw new RequestError(400, 'Укажите состояние архива.');
   store.setTaskArchived(request.params.id, archived);
+  if (archived) agentWorker.cancel(store.stopAgentRun(request.params.id));
   response.status(204).end();
 });
 api.patch('/tasks/:id/position', (request, response) => {
@@ -310,6 +321,15 @@ app.use((error, _request, response, next) => {
   response.status(status).json({ error: message });
 });
 
+function shutdown() {
+  agentWorker.stop();
+  server.close();
+}
+
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
+
 server.listen(serverPort, '127.0.0.1', () => {
+  agentWorker.start();
   console.log(`AI Task Manager · http://127.0.0.1:${server.address().port}`);
 });

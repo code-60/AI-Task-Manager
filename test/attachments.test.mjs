@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 
-async function startServer(context) {
+async function startServer(context, environment = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ai-task-attachments-'));
   const dataDirectory = join(directory, '.data');
   const server = spawn(process.execPath, ['server/index.mjs'], {
-    env: { ...process.env, AI_TASK_DATA_DIR: dataDirectory, AI_TASK_PORT: '0' },
+    env: { ...process.env, ...environment, AI_TASK_DATA_DIR: dataDirectory, AI_TASK_PORT: '0' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   context.after(async () => {
@@ -275,4 +276,81 @@ test('saves formatted notes with inline files and removes their files on edit an
   assert.equal((await fetch(base + path + '/' + id)).status, 404);
   assert.equal((await fetch(base + '/note-attachments/' + document)).status, 404);
   assert.deepEqual(await readdir(fileDir), []);
+});
+
+test('starts both configured agents with the project notes and media in an isolated workspace', { timeout: 30_000 }, async (context) => {
+  const fixture = await mkdtemp(join(tmpdir(), 'ai-task-agent-'));
+  context.after(() => rm(fixture, { recursive: true, force: true }));
+  const source = join(fixture, 'project');
+  await mkdir(source);
+  await writeFile(join(source, 'index.txt'), 'source before the agent');
+  await writeFile(join(source, '.env'), 'excluded local environment');
+  const fakeAgent = join(fixture, 'fake-agent');
+  await writeFile(fakeAgent, `#!${process.execPath}
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const input = fs.readdirSync('.').find((name) => name.startsWith('.ai-task-'));
+assert.ok(input);
+assert.deepEqual(fs.readFileSync('index.txt', 'utf8'), 'source before the agent');
+assert.equal(fs.existsSync('.env'), false);
+assert.match(fs.readFileSync(path.join(input, 'TASK.md'), 'utf8'), /Implement sample task/);
+assert.match(fs.readFileSync(path.join(input, 'NOTES.md'), 'utf8'), /Project instructions for the task/);
+assert.equal(fs.readdirSync(path.join(input, 'attachments')).length, 1);
+assert.equal(fs.readdirSync(path.join(input, 'note-files', '1')).length, 1);
+fs.writeFileSync('index.txt', 'modified in the copy');
+if (args.includes('exec')) {
+  assert.ok(args.includes('default_permissions="ai-task-workspace"'));
+  assert.ok(args.includes('permissions.ai-task-workspace.network.enabled=false'));
+  fs.writeFileSync(args[args.indexOf('--output-last-message') + 1], 'Codex made the change');
+} else {
+  const settings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1]));
+  assert.equal(settings.sandbox.failIfUnavailable, true);
+  assert.equal(settings.permissions.blockReadsOutsideWorkingDirectories, true);
+  console.log(JSON.stringify({ result: 'Claude Code made the change' }));
+}
+`, { mode: 0o700 });
+
+  const { base, create } = await startServer(context, {
+    AI_TASK_CODEX_BIN: fakeAgent,
+    AI_TASK_CLAUDE_BIN: fakeAgent,
+  });
+  for (const provider of ['codex', 'claude']) {
+    const project = await create('/projects', { name: provider, agent: { provider, codeDirectory: source } });
+    const current = await (await fetch(base + '/projects/' + project.id)).json();
+    const [todo, working, review] = current.columns;
+    const picture = randomUUID();
+    const content = {
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Project instructions for the task' }] },
+        { type: 'noteAttachment', attrs: { id: picture } },
+      ],
+    };
+    const note = new FormData();
+    note.append('details', JSON.stringify({ id: randomUUID(), title: 'Context', content, attachmentIds: [picture] }));
+    note.append('files', new Blob([png], { type: 'image/png' }), 'note-photo.png');
+    assert.equal((await fetch(base + '/projects/' + project.id + '/notes', { method: 'POST', body: note })).status, 201);
+
+    const manual = await create('/columns/' + working.id + '/tasks', { title: 'Manual task' });
+    assert.equal(manual.agentRun, null);
+    const response = await fetch(base + '/columns/' + todo.id + '/tasks', {
+      method: 'POST', body: draft({ title: 'Implement sample task' }, 'task-photo.png'),
+    });
+    assert.equal(response.status, 201);
+    const queued = await response.json();
+    assert.equal(queued.agentRun.state, 'queued');
+    let task;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      task = await (await fetch(base + '/tasks/' + queued.id)).json();
+      if (['succeeded', 'failed'].includes(task.agentRun.state)) break;
+      await delay(150);
+    }
+    assert.equal(task.agentRun.state, 'succeeded', task.agentRun.message);
+    assert.match(task.agentRun.message, /made the change/);
+    assert.equal(task.columnId, review.id);
+    assert.equal(await readFile(join(task.agentRun.workspace, 'index.txt'), 'utf8'), 'modified in the copy');
+    assert.equal(await readFile(join(source, 'index.txt'), 'utf8'), 'source before the agent');
+  }
 });

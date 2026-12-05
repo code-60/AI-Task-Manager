@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
 import { Archive, ArchiveRestore, Check, Circle, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
-import { errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
+import { agentStates, errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor } from './task';
@@ -23,6 +23,8 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
   const [target, setTarget] = useState<{ columnId: string; beforeId: string | null }>();
   const [moving, setMoving] = useState(false);
   const [tab, setTab] = useState(projectTab);
+  const watchAgent = tab === 'tasks' && Boolean(board?.project.agent || board?.columns.some((column) =>
+    column.tasks.some((task) => task.agentState === 'queued' || task.agentState === 'running')));
 
   useEffect(() => {
     let current = true;
@@ -31,6 +33,17 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       .catch((reason) => { if (current) setError(errorMessage(reason)); });
     return () => { current = false; };
   }, [id]);
+
+  useEffect(() => {
+    if (!watchAgent) return;
+    let current = true;
+    const timer = window.setInterval(() => {
+      void get<Board>(`/projects/${id}`).then((value) => {
+        if (current) setBoard(value);
+      }).catch(() => {});
+    }, 2200);
+    return () => { current = false; window.clearInterval(timer); };
+  }, [id, watchAgent]);
 
   useEffect(() => {
     const syncTab = () => setTab(projectTab());
@@ -159,6 +172,7 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                     onClick={() => { void openTask(item.id); }}
                   >
                     <span>{item.title}</span>
+                    {item.agentState && <span className={`task-agent-state state-${item.agentState}`}>{agentStates[item.agentState]}</span>}
                     {item.attachmentCount > 0 && <span className="task-files" aria-label={`Вложения: ${item.attachmentCount}`}><Paperclip size={14} />{item.attachmentCount}</span>}
                   </button>
                 ))}
