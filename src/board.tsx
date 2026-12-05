@@ -5,7 +5,7 @@ import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor } from './task';
 
-export function BoardScreen({ id }: { id: string }) {
+export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDeleted: () => void }) {
   const [board, setBoard] = useState<Board>();
   const [error, setError] = useState('');
   const [taskEditor, setTaskEditor] = useState<{ columnId: string; task?: Task }>();
@@ -146,7 +146,14 @@ export function BoardScreen({ id }: { id: string }) {
           ))}
         </div>
       </div>
-      {projectEditor && <ProjectEditor project={board.project} onClose={() => setProjectEditor(false)} onSaved={() => { setProjectEditor(false); void refresh(); }} />}
+      {projectEditor && (
+        <ProjectEditor
+          project={board.project}
+          onClose={() => setProjectEditor(false)}
+          onSaved={() => { setProjectEditor(false); void refresh(); }}
+          onDeleted={onProjectDeleted}
+        />
+      )}
       {columnEditor && <ColumnEditor projectId={id} column={columnEditor === 'new' ? undefined : columnEditor} onClose={() => setColumnEditor(undefined)} onSaved={() => { setColumnEditor(undefined); void refresh(); }} />}
       {archiveOpen && <ArchiveDialog projectId={id} onClose={() => setArchiveOpen(false)} onRestore={() => { void refresh(); }} />}
       {taskEditor && (

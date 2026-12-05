@@ -27,6 +27,12 @@ export function App() {
     window.scrollTo(0, 0);
   }
 
+  function projectDeleted() {
+    window.history.replaceState(null, '', '/');
+    setProjectId(null);
+    window.scrollTo(0, 0);
+  }
+
   return (
     <>
       <header className="app-header">
@@ -43,7 +49,7 @@ export function App() {
         </div>
       </header>
       {projectId
-        ? <BoardScreen key={projectId} id={projectId} />
+        ? <BoardScreen key={projectId} id={projectId} onProjectDeleted={projectDeleted} />
         : <ProjectsScreen openProject={openProject} />}
     </>
   );

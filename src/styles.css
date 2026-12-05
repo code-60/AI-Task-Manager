@@ -383,6 +383,12 @@ textarea { resize: vertical; }
 .swatch input:checked + span { border-color: var(--tint-ink); }
 .swatch input:focus-visible + span { outline: 2px solid var(--outline); outline-offset: 2px; }
 .form-actions { justify-content: flex-end; }
+.project-editor-actions { flex-wrap: wrap; }
+.project-delete { margin-right: auto; color: #923229; }
+.project-delete:hover:not(:disabled) { color: #7c271f; background: #fae9e5; }
+.project-delete-confirmation p { overflow-wrap: anywhere; line-height: 1.5; }
+.danger-confirm { color: white; background: #8d3327; }
+.danger-confirm:hover:not(:disabled) { background: #73271f; }
 
 .archive-content { padding: 20px; }
 .archive-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }

@@ -167,3 +167,51 @@ test('archives a task and restores it with its original attachment', { timeout: 
   const updated = await (await fetch(projectUrl)).json();
   assert.deepEqual(updated.columns.find((column) => column.id === done.id).tasks.map(({ id }) => id), [another.id, task.id]);
 });
+
+test('removes only the selected project and all its task attachments', { timeout: 10_000 }, async (context) => {
+  const { base, create, project, columns, dataDirectory } = await startServer(context);
+  const other = await create('/projects', { name: 'Keep this project' });
+  const otherBoard = await (await fetch(base + '/projects/' + other.id)).json();
+
+  async function taskWithFile(columnId, title) {
+    const response = await fetch(base + '/columns/' + columnId + '/tasks', {
+      method: 'POST',
+      body: draft({ title }, 'файл.png'),
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  }
+
+  const active = await taskWithFile(columns[0].id, 'Active task');
+  const archived = await taskWithFile(columns[1].id, 'Archived task');
+  const surviving = await taskWithFile(otherBoard.columns[0].id, 'Keep this task');
+  const archiveResponse = await fetch(base + '/tasks/' + archived.id + '/archive', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ archived: true }),
+  });
+  assert.equal(archiveResponse.status, 204);
+
+  const projectUrl = base + '/projects/' + project.id;
+  assert.equal((await fetch(projectUrl, { method: 'DELETE' })).status, 204);
+  assert.equal((await fetch(projectUrl, { method: 'DELETE' })).status, 204);
+  assert.equal((await fetch(projectUrl)).status, 404);
+  assert.equal((await fetch(projectUrl + '/archive')).status, 404);
+  assert.equal((await fetch(base + '/columns/' + columns[0].id + '/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'Deleted column' }),
+  })).status, 404);
+  for (const task of [active, archived]) {
+    assert.equal((await fetch(base + '/tasks/' + task.id)).status, 404);
+    assert.equal((await fetch(base + '/attachments/' + task.attachments[0].id)).status, 404);
+  }
+
+  const projects = await (await fetch(base + '/projects')).json();
+  assert.deepEqual(projects.map(({ id }) => id), [other.id]);
+  assert.deepEqual(await (await fetch(base + '/tasks/' + surviving.id)).json(), surviving);
+  const file = await fetch(base + '/attachments/' + surviving.attachments[0].id);
+  assert.equal(file.status, 200);
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), png);
+  assert.equal((await readdir(join(dataDirectory, 'attachments'))).length, 1);
+});

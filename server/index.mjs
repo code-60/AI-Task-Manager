@@ -30,6 +30,19 @@ const server = createServer(app);
 const api = express.Router();
 app.disable('x-powered-by');
 
+function removeQueuedFiles() {
+  for (const { storedName } of store.pendingFileDeletions()) {
+    try {
+      rmSync(join(fileDirectory, storedName), { force: true });
+      store.completeFileDeletion(storedName);
+    } catch (error) {
+      console.error('Не удалось удалить файл вложения. Повторим при следующем запуске.', error);
+    }
+  }
+}
+
+removeQueuedFiles();
+
 app.use((request, response, next) => {
   const { port } = server.address();
   const localHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
@@ -73,6 +86,11 @@ api.get('/projects/:id', (request, response) => response.json(store.board(reques
 api.get('/projects/:id/archive', (request, response) => response.json(store.archivedTasks(request.params.id)));
 api.patch('/projects/:id', (request, response) => {
   response.json(store.editProject(request.params.id, projectFields(request.body)));
+});
+api.delete('/projects/:id', (request, response) => {
+  store.removeProject(request.params.id);
+  removeQueuedFiles();
+  response.status(204).end();
 });
 
 api.post('/projects/:id/columns', (request, response) => {
@@ -181,9 +199,8 @@ api.patch('/attachments/:id', (request, response) => {
   response.json(store.editAttachment(request.params.id, caption));
 });
 api.delete('/attachments/:id', (request, response) => {
-  const file = store.attachmentForEdit(request.params.id);
-  rmSync(join(fileDirectory, file.storedName), { force: true });
-  store.removeAttachment(file.id);
+  store.removeAttachment(request.params.id);
+  removeQueuedFiles();
   response.status(204).end();
 });
 

@@ -99,6 +99,10 @@ export async function removeAttachment(id: string) {
   await request(`/attachments/${id}`, { method: 'DELETE' });
 }
 
+export async function removeProject(id: string) {
+  await request(`/projects/${id}`, { method: 'DELETE' });
+}
+
 export async function setTaskArchived(id: string, archived: boolean) {
   await request(`/tasks/${id}/archive`, {
     method: 'PATCH',

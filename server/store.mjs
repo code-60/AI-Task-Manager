@@ -59,6 +59,10 @@ export function openStore(filename) {
       caption TEXT NOT NULL DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS pending_file_deletions (
+      storedName TEXT PRIMARY KEY
+    );
+
     CREATE INDEX IF NOT EXISTS columns_by_project ON columns(projectId, position);
     CREATE INDEX IF NOT EXISTS tasks_by_column ON tasks(columnId, position);
     CREATE INDEX IF NOT EXISTS attachments_by_task ON attachments(taskId);
@@ -178,6 +182,11 @@ export function openStore(filename) {
     }
   }
 
+  function queueFileDeletions(files) {
+    const insert = db.prepare('INSERT OR IGNORE INTO pending_file_deletions (storedName) VALUES (?)');
+    for (const { storedName } of files) insert.run(storedName);
+  }
+
   return {
     close: () => db.close(),
     projects: () => all(`
@@ -204,6 +213,21 @@ export function openStore(filename) {
       project(id);
       run('UPDATE projects SET name = ?, description = ?, color = ? WHERE id = ?', name, description, color, id);
       return project(id);
+    },
+
+    removeProject(id) {
+      transaction(() => {
+        const files = all(`
+          DELETE FROM attachments WHERE taskId IN (
+            SELECT t.id FROM tasks t JOIN columns c ON t.columnId = c.id WHERE c.projectId = ?
+          )
+          RETURNING storedName
+        `, id);
+        queueFileDeletions(files);
+        run('DELETE FROM tasks WHERE columnId IN (SELECT id FROM columns WHERE projectId = ?)', id);
+        run('DELETE FROM columns WHERE projectId = ?', id);
+        run('DELETE FROM projects WHERE id = ?', id);
+      });
     },
 
     board(id) {
@@ -294,7 +318,6 @@ export function openStore(filename) {
     },
 
     attachment,
-    attachmentForEdit,
 
     editAttachment(id, caption) {
       const selected = attachmentForEdit(id);
@@ -303,10 +326,15 @@ export function openStore(filename) {
     },
 
     removeAttachment(id) {
-      const selected = attachment(id);
-      run('DELETE FROM attachments WHERE id = ?', id);
-      return selected;
+      transaction(() => {
+        const selected = attachmentForEdit(id);
+        queueFileDeletions([selected]);
+        run('DELETE FROM attachments WHERE id = ?', id);
+      });
     },
+
+    pendingFileDeletions: () => all('SELECT storedName FROM pending_file_deletions'),
+    completeFileDeletion: (storedName) => run('DELETE FROM pending_file_deletions WHERE storedName = ?', storedName),
 
     exportTask(id) {
       return { ...task(id), attachments: attachments(id) };
