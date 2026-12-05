@@ -70,6 +70,7 @@ api.post('/projects', (request, response) => {
   response.status(201).json(store.createProject(projectFields(request.body)));
 });
 api.get('/projects/:id', (request, response) => response.json(store.board(request.params.id)));
+api.get('/projects/:id/archive', (request, response) => response.json(store.archivedTasks(request.params.id)));
 api.patch('/projects/:id', (request, response) => {
   response.json(store.editProject(request.params.id, projectFields(request.body)));
 });
@@ -83,6 +84,12 @@ api.patch('/columns/:id', (request, response) => {
   response.json(store.editColumn(request.params.id, name));
 });
 api.get('/tasks/:id', (request, response) => response.json(store.taskDetails(request.params.id)));
+api.patch('/tasks/:id/archive', (request, response) => {
+  const archived = request.body?.archived;
+  if (typeof archived !== 'boolean') throw new RequestError(400, 'Укажите состояние архива.');
+  store.setTaskArchived(request.params.id, archived);
+  response.status(204).end();
+});
 api.patch('/tasks/:id/position', (request, response) => {
   const columnId = readText(request.body?.columnId, 'Колонка', 36, true);
   const beforeId = readText(request.body?.beforeId, 'Следующая задача', 36) || null;
@@ -174,7 +181,7 @@ api.patch('/attachments/:id', (request, response) => {
   response.json(store.editAttachment(request.params.id, caption));
 });
 api.delete('/attachments/:id', (request, response) => {
-  const file = store.attachment(request.params.id);
+  const file = store.attachmentForEdit(request.params.id);
   rmSync(join(fileDirectory, file.storedName), { force: true });
   store.removeAttachment(file.id);
   response.status(204).end();

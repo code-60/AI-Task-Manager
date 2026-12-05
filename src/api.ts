@@ -40,6 +40,13 @@ export interface Task extends Omit<TaskSummary, 'attachmentCount'> {
   attachments: Attachment[];
 }
 
+export interface ArchivedTask {
+  id: string;
+  title: string;
+  columnName: string;
+  archivedAt: number;
+}
+
 export interface Column {
   id: string;
   name: string;
@@ -90,6 +97,14 @@ export async function saveTask(
 
 export async function removeAttachment(id: string) {
   await request(`/attachments/${id}`, { method: 'DELETE' });
+}
+
+export async function setTaskArchived(id: string, archived: boolean) {
+  await request(`/tasks/${id}/archive`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ archived }),
+  });
 }
 
 export async function exportMarkdown(taskId: string) {

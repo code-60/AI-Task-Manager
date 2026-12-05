@@ -45,7 +45,8 @@ export function openStore(filename) {
       columnId TEXT NOT NULL REFERENCES columns(id),
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
-      position INTEGER NOT NULL
+      position INTEGER NOT NULL,
+      archivedAt INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS attachments (
@@ -85,6 +86,12 @@ export function openStore(filename) {
     }
   }
 
+  transaction(() => {
+    if (!all('PRAGMA table_info(tasks)').some(({ name }) => name === 'archivedAt')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN archivedAt INTEGER');
+    }
+  });
+
   function project(id) {
     return requireRow('projects', id, 'Проект не найден.');
   }
@@ -97,8 +104,20 @@ export function openStore(filename) {
     return requireRow('tasks', id, 'Задача не найдена.');
   }
 
+  function activeTask(id) {
+    const selected = task(id);
+    if (selected.archivedAt !== null) throw new RequestError(409, 'Сначала восстановите задачу из архива.');
+    return selected;
+  }
+
   function attachment(id) {
     return requireRow('attachments', id, 'Файл не найден.');
+  }
+
+  function attachmentForEdit(id) {
+    const selected = attachment(id);
+    activeTask(selected.taskId);
+    return selected;
   }
 
   function attachments(taskId) {
@@ -119,6 +138,13 @@ export function openStore(filename) {
     for (const [position, id] of taskIds.entries()) update.run(columnId, position, id);
   }
 
+  function nextTaskPosition(columnId) {
+    return get(`
+      SELECT coalesce(max(position), -1) + 1 AS position
+      FROM tasks WHERE columnId = ? AND archivedAt IS NULL
+    `, columnId).position;
+  }
+
   function move(current, columnId, beforeId) {
     const id = current.id;
     const source = column(current.columnId);
@@ -128,7 +154,7 @@ export function openStore(filename) {
     }
     if (beforeId === id && source.id === target.id) return;
 
-    const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND id <> ? ORDER BY position', target.id, id)
+    const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND archivedAt IS NULL AND id <> ? ORDER BY position', target.id, id)
       .map(({ id: taskId }) => taskId);
     const index = beforeId === null ? targetOrder.length : targetOrder.indexOf(beforeId);
     if (index < 0) throw new RequestError(409, 'Доска изменилась. Повторите перемещение.');
@@ -136,7 +162,7 @@ export function openStore(filename) {
     targetOrder.splice(index, 0, id);
     rewriteOrder(target.id, targetOrder);
     if (source.id !== target.id) {
-      const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? ORDER BY position', source.id)
+      const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? AND archivedAt IS NULL ORDER BY position', source.id)
         .map(({ id: taskId }) => taskId);
       rewriteOrder(source.id, sourceOrder);
     }
@@ -158,7 +184,7 @@ export function openStore(filename) {
       SELECT p.*, count(t.id) AS total, coalesce(sum(CASE WHEN t.id IS NOT NULL THEN c.done ELSE 0 END), 0) AS completed
         FROM projects p
         LEFT JOIN columns c ON c.projectId = p.id
-        LEFT JOIN tasks t ON t.columnId = c.id
+        LEFT JOIN tasks t ON t.columnId = c.id AND t.archivedAt IS NULL
         GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
     `),
 
@@ -187,10 +213,20 @@ export function openStore(filename) {
         current.tasks = all(`
           SELECT t.id, t.title, t.columnId,
             (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount
-          FROM tasks t WHERE t.columnId = ? ORDER BY t.position
+          FROM tasks t WHERE t.columnId = ? AND t.archivedAt IS NULL ORDER BY t.position
         `, current.id);
       }
       return { project: selected, columns };
+    },
+
+    archivedTasks(projectId) {
+      project(projectId);
+      return all(`
+        SELECT t.id, t.title, t.archivedAt, c.name AS columnName
+        FROM tasks t JOIN columns c ON c.id = t.columnId
+        WHERE c.projectId = ? AND t.archivedAt IS NOT NULL
+        ORDER BY t.archivedAt DESC, t.rowid DESC
+      `, projectId);
     },
 
     createColumn(projectId, name) {
@@ -215,9 +251,8 @@ export function openStore(filename) {
       return transaction(() => {
         column(columnId);
         const id = randomUUID();
-        const { position } = get('SELECT coalesce(max(position), -1) + 1 AS position FROM tasks WHERE columnId = ?', columnId);
         run('INSERT INTO tasks (id, columnId, title, description, position) VALUES (?, ?, ?, ?, ?)',
-          id, columnId, title, description, position);
+          id, columnId, title, description, nextTaskPosition(columnId));
         insertAttachments(id, files);
         return taskDetails(id);
       });
@@ -225,7 +260,7 @@ export function openStore(filename) {
 
     editTask(id, { title, description, columnId }, files) {
       return transaction(() => {
-        const current = task(id);
+        const current = activeTask(id);
         if (columnId && columnId !== current.columnId) move(current, columnId, null);
         run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
         insertAttachments(id, files);
@@ -234,22 +269,35 @@ export function openStore(filename) {
     },
 
     moveTask(id, columnId, beforeId) {
-      transaction(() => move(task(id), columnId, beforeId));
+      transaction(() => move(activeTask(id), columnId, beforeId));
       return taskDetails(id);
+    },
+
+    setTaskArchived(id, archived) {
+      transaction(() => {
+        const current = task(id);
+        if (archived && current.archivedAt === null) {
+          run('UPDATE tasks SET archivedAt = ? WHERE id = ?', Date.now(), id);
+        }
+        if (!archived && current.archivedAt !== null) {
+          run('UPDATE tasks SET archivedAt = NULL, position = ? WHERE id = ?', nextTaskPosition(current.columnId), id);
+        }
+      });
     },
 
     addAttachments(taskId, files) {
       return transaction(() => {
-        task(taskId);
+        activeTask(taskId);
         insertAttachments(taskId, files);
         return taskDetails(taskId);
       });
     },
 
     attachment,
+    attachmentForEdit,
 
     editAttachment(id, caption) {
-      const selected = attachment(id);
+      const selected = attachmentForEdit(id);
       run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
       return taskDetails(selected.taskId);
     },

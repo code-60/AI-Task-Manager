@@ -1,6 +1,6 @@
 import { useEffect, useState, type DragEvent, type FormEvent } from 'react';
-import { Check, Circle, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
-import { errorMessage, get, save, type Board, type Column, type Task } from './api';
+import { Archive, ArchiveRestore, Check, Circle, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
+import { errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor } from './task';
@@ -11,6 +11,7 @@ export function BoardScreen({ id }: { id: string }) {
   const [taskEditor, setTaskEditor] = useState<{ columnId: string; task?: Task }>();
   const [projectEditor, setProjectEditor] = useState(false);
   const [columnEditor, setColumnEditor] = useState<Column | 'new'>();
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [dragging, setDragging] = useState<string>();
   const [target, setTarget] = useState<{ columnId: string; beforeId: string | null }>();
   const [moving, setMoving] = useState(false);
@@ -91,6 +92,7 @@ export function BoardScreen({ id }: { id: string }) {
           </div>
         </div>
         <div className="board-actions">
+          <button className="button secondary" onClick={() => setArchiveOpen(true)}><Archive size={17} /> Архив</button>
           <button className="button secondary settings-button" onClick={() => setProjectEditor(true)} aria-label="Настройки проекта"><SlidersHorizontal size={17} /></button>
           <button className="button primary" onClick={() => setColumnEditor('new')}><Plus size={17} /> Колонка</button>
         </div>
@@ -146,6 +148,7 @@ export function BoardScreen({ id }: { id: string }) {
       </div>
       {projectEditor && <ProjectEditor project={board.project} onClose={() => setProjectEditor(false)} onSaved={() => { setProjectEditor(false); void refresh(); }} />}
       {columnEditor && <ColumnEditor projectId={id} column={columnEditor === 'new' ? undefined : columnEditor} onClose={() => setColumnEditor(undefined)} onSaved={() => { setColumnEditor(undefined); void refresh(); }} />}
+      {archiveOpen && <ArchiveDialog projectId={id} onClose={() => setArchiveOpen(false)} onRestore={() => { void refresh(); }} />}
       {taskEditor && (
         <TaskEditor
           key={taskEditor.task?.id ?? taskEditor.columnId}
@@ -157,6 +160,66 @@ export function BoardScreen({ id }: { id: string }) {
         />
       )}
     </main>
+  );
+}
+
+const archiveDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
+
+function ArchiveDialog({ projectId, onClose, onRestore }: {
+  projectId: string;
+  onClose: () => void;
+  onRestore: () => void;
+}) {
+  const [tasks, setTasks] = useState<ArchivedTask[]>();
+  const [error, setError] = useState('');
+  const [restoring, setRestoring] = useState<string>();
+
+  useEffect(() => {
+    let current = true;
+    get<ArchivedTask[]>(`/projects/${projectId}/archive`)
+      .then((items) => { if (current) setTasks(items); })
+      .catch((reason) => { if (current) setError(errorMessage(reason)); });
+    return () => { current = false; };
+  }, [projectId]);
+
+  async function restore(id: string) {
+    if (restoring) return;
+    setError('');
+    setRestoring(id);
+    try {
+      await setTaskArchived(id, false);
+      setTasks((items) => items?.filter((item) => item.id !== id));
+      onRestore();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setRestoring(undefined);
+    }
+  }
+
+  return (
+    <Modal title="Архив задач" onClose={() => { if (!restoring) onClose(); }}>
+      <div className="archive-content">
+        <ErrorMessage text={error} />
+        {!tasks && !error && <p className="loading" role="status">Загрузка архива…</p>}
+        {tasks?.length === 0 && <p className="loading" role="status">Архив пуст.</p>}
+        {!!tasks?.length && (
+          <ul className="archive-list">
+            {tasks.map((task) => (
+              <li key={task.id} className="archive-row">
+                <div>
+                  <h3>{task.title}</h3>
+                  <p>{task.columnName} · {archiveDate.format(task.archivedAt)}</p>
+                </div>
+                <button className="button secondary" disabled={Boolean(restoring)} onClick={() => { void restore(task.id); }}>
+                  <ArchiveRestore size={16} /> {restoring === task.id ? 'Возвращаю…' : 'Восстановить'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
   );
 }
 

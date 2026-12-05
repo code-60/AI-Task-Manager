@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
-import { ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload, X } from 'lucide-react';
+import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import { errorMessage, exportMarkdown, removeAttachment, save, saveTask, type Attachment, type Column, type Task } from './api';
+import { errorMessage, exportMarkdown, removeAttachment, save, saveTask, setTaskArchived, type Attachment, type Column, type Task } from './api';
 import { ErrorMessage, Modal } from './shared';
 
 type PendingFile = { id: string; file: File };
@@ -227,6 +227,23 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
         </section>
       </div>
       <footer className="task-footer">
+        {task && (
+          <button
+            type="button"
+            className="button quiet"
+            disabled={busy || dirty}
+            title={dirty ? 'Сохраните изменения перед архивированием' : undefined}
+            onClick={() => {
+              void runAction(async () => {
+                await setTaskArchived(task.id, true);
+                onChange();
+                onClose();
+              });
+            }}
+          >
+            <Archive size={16} /> В архив
+          </button>
+        )}
         <div className="task-feedback">
           <ErrorMessage text={error} />
           {notice && <p className="success" role="status">{notice}</p>}

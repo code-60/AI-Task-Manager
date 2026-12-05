@@ -45,6 +45,13 @@ async function startServer(context) {
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO++Jx0AAAAASUVORK5CYII=', 'base64');
 
+function draft(details, name) {
+  const form = new FormData();
+  form.append('details', JSON.stringify(details));
+  form.append('files', new Blob([png], { type: 'image/png' }), name);
+  return form;
+}
+
 test('serves an uploaded attachment from a hidden data directory', { timeout: 10_000 }, async (context) => {
   const { base, create, columns } = await startServer(context);
   const task = await create('/columns/' + columns[0].id + '/tasks', { title: 'Test task' });
@@ -70,13 +77,6 @@ test('serves an uploaded attachment from a hidden data directory', { timeout: 10
 test('saves task fields and new attachments together', { timeout: 10_000 }, async (context) => {
   const { base, create, project, columns, dataDirectory } = await startServer(context);
   const [first, next] = columns;
-
-  function draft(details, name) {
-    const form = new FormData();
-    form.append('details', JSON.stringify(details));
-    form.append('files', new Blob([png], { type: 'image/png' }), name);
-    return form;
-  }
 
   const createUrl = base + '/columns/' + first.id + '/tasks';
   const invalid = await fetch(createUrl, { method: 'POST', body: draft({ title: '' }, 'отклонён.png') });
@@ -115,4 +115,55 @@ test('saves task fields and new attachments together', { timeout: 10_000 }, asyn
   assert.equal(updated.description, 'Edited text');
   assert.equal(updated.columnId, next.id);
   assert.deepEqual(updated.attachments.map((attachment) => attachment.filename), ['первый.png', 'второй.png']);
+});
+
+test('archives a task and restores it with its original attachment', { timeout: 10_000 }, async (context) => {
+  const { base, create, project, columns } = await startServer(context);
+  const done = columns.find((column) => column.done);
+  const createPath = '/columns/' + done.id + '/tasks';
+  const response = await fetch(base + createPath, {
+    method: 'POST',
+    body: draft({ title: 'Completed task', description: 'Keep this text' }, 'скриншот.png'),
+  });
+  assert.equal(response.status, 201);
+  const task = await response.json();
+  const archiveUrl = base + '/tasks/' + task.id + '/archive';
+  const projectUrl = base + '/projects/' + project.id;
+  const attachmentUrl = base + '/attachments/' + task.attachments[0].id;
+
+  async function setArchived(archived) {
+    const response = await fetch(archiveUrl, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived }),
+    });
+    assert.equal(response.status, 204);
+  }
+
+  await setArchived(true);
+  await setArchived(true);
+  const board = await (await fetch(projectUrl)).json();
+  assert.equal(board.columns.find((column) => column.id === done.id).tasks.length, 0);
+  const [summary] = await (await fetch(base + '/projects')).json();
+  assert.deepEqual([summary.total, summary.completed], [0, 0]);
+  const archived = await (await fetch(projectUrl + '/archive')).json();
+  assert.equal(archived.length, 1);
+  assert.equal(archived[0].id, task.id);
+  assert.equal(archived[0].columnName, done.name);
+
+  const unchanged = await fetch(attachmentUrl);
+  assert.equal(unchanged.status, 200);
+  assert.deepEqual(Buffer.from(await unchanged.arrayBuffer()), png);
+  assert.equal((await fetch(attachmentUrl, { method: 'DELETE' })).status, 409);
+
+  const another = await create(createPath, { title: 'Current completed task' });
+  await setArchived(false);
+  await setArchived(false);
+  assert.deepEqual(await (await fetch(projectUrl + '/archive')).json(), []);
+  const restored = await (await fetch(base + '/tasks/' + task.id)).json();
+  assert.equal(restored.description, 'Keep this text');
+  assert.deepEqual(restored.attachments, task.attachments);
+  assert.equal(restored.columnId, done.id);
+  const updated = await (await fetch(projectUrl)).json();
+  assert.deepEqual(updated.columns.find((column) => column.id === done.id).tasks.map(({ id }) => id), [another.id, task.id]);
 });
