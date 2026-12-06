@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
-import { Archive, ArchiveRestore, Check, Circle, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
+import { Archive, ArchiveRestore, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
 import { agentStates, errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
@@ -188,10 +188,16 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                       draggable={false}
                       onError={(event) => { event.currentTarget.hidden = true; }}
                     />}
-                    <span className="task-card-dates">
-                      <span><span>Создана</span><TaskTimestamp value={item.createdAt} compact /></span>
-                      <span><span>Обновлена</span><TaskTimestamp value={item.updatedAt} compact /></span>
-                    </span>
+                    {(item.createdAt != null || item.updatedAt != null) && (
+                      <span className="task-card-dates">
+                        {item.createdAt != null && (
+                          <span><CalendarPlus size={12} aria-hidden="true" /><TaskTimestamp value={item.createdAt} compactLabel="Создана" /></span>
+                        )}
+                        {item.updatedAt != null && (
+                          <span><History size={12} aria-hidden="true" /><TaskTimestamp value={item.updatedAt} compactLabel="Обновлена" /></span>
+                        )}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
