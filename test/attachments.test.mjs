@@ -352,7 +352,8 @@ if (args.includes('exec')) {
   for (const provider of ['codex', 'claude']) {
     const project = await create('/projects', { name: provider, agent: { provider, codeDirectory: source } });
     const current = await (await fetch(base + '/projects/' + project.id)).json();
-    const [todo, working, review] = current.columns;
+    const [planning, todo, working, review] = current.columns;
+    assert.equal(planning.name, 'Планирование');
     const picture = randomUUID();
     const content = {
       type: 'doc',
@@ -368,11 +369,24 @@ if (args.includes('exec')) {
 
     const manual = await create('/columns/' + working.id + '/tasks', { title: 'Manual task' });
     assert.equal(manual.agentRun, null);
-    const response = await fetch(base + '/columns/' + todo.id + '/tasks', {
+    const initialColumn = provider === 'codex' ? todo : planning;
+    const response = await fetch(base + '/columns/' + initialColumn.id + '/tasks', {
       method: 'POST', body: draft({ title: 'Implement sample task' }, 'task-photo.png'),
     });
     assert.equal(response.status, 201);
-    const queued = await response.json();
+    const initial = await response.json();
+    let queued = initial;
+    if (initialColumn === planning) {
+      assert.equal(initial.agentRun, null);
+      const moved = await fetch(base + '/tasks/' + initial.id + '/position', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ columnId: todo.id }),
+      });
+      assert.equal(moved.status, 200);
+      queued = await moved.json();
+      assert.equal(queued.id, initial.id);
+      assert.deepEqual(queued.attachments, initial.attachments);
+    }
     assert.equal(queued.agentRun.state, 'queued');
     let task;
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -388,7 +402,7 @@ if (args.includes('exec')) {
   }
 });
 
-test('migrates a previously configured executor and keeps its queue', async (context) => {
+test('adds planning first on existing boards while keeping cards and executor settings', async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'ai-task-migration-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const location = join(directory, 'tasks.sqlite');
@@ -399,8 +413,13 @@ test('migrates a previously configured executor and keeps its queue', async (con
     CREATE TABLE columns (id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, position INTEGER NOT NULL, done INTEGER NOT NULL);
     CREATE TABLE tasks (id TEXT PRIMARY KEY, columnId TEXT NOT NULL REFERENCES columns(id), title TEXT NOT NULL, description TEXT NOT NULL, position INTEGER NOT NULL);
     INSERT INTO projects VALUES ('project', 'Existing board', '', 'clay', 0);
+    INSERT INTO projects VALUES ('deferred', 'Board with deferred work', '', 'clay', 0);
     INSERT INTO columns VALUES ('todo', 'project', 'К выполнению', 0, 0);
+    INSERT INTO columns VALUES ('custom', 'project', 'Custom column', 1, 0);
+    INSERT INTO columns VALUES ('deferred-todo', 'deferred', 'К выполнению', 0, 0);
+    INSERT INTO columns VALUES ('deferred-plan', 'deferred', 'Отложено', 1, 0);
     INSERT INTO tasks VALUES ('legacy', 'todo', 'Existing card', '', 0);
+    INSERT INTO tasks VALUES ('deferred-card', 'deferred-plan', 'Existing draft', '', 0);
   `);
   old.prepare("INSERT INTO project_agents VALUES ('project', 'codex', ?)").run(directory);
   old.close();
@@ -409,7 +428,16 @@ test('migrates a previously configured executor and keeps its queue', async (con
   try {
     assert.deepEqual({ ...store.board('project').project.agent }, { provider: 'codex', codeDirectory: directory });
     assert.equal(store.board('project').project.codeDirectory, directory);
-    const [todo] = store.board('project').columns;
+    const [planning, todo, custom] = store.board('project').columns;
+    assert.equal(planning.name, 'Планирование');
+    assert.equal(planning.position, 0);
+    assert.equal(todo.id, 'todo');
+    assert.equal(todo.tasks[0].id, 'legacy');
+    assert.equal(custom.id, 'custom');
+    const [deferredPlan, deferredTodo] = store.board('deferred').columns;
+    assert.equal(deferredPlan.id, 'deferred-plan');
+    assert.equal(deferredPlan.tasks[0].id, 'deferred-card');
+    assert.equal(deferredTodo.id, 'deferred-todo');
     assert.equal(store.taskDetails('legacy').createdAt, null);
     assert.equal(store.taskDetails('legacy').updatedAt, null);
     const edited = store.editTask('legacy', { title: 'Updated card', description: '' }, []);
@@ -419,11 +447,28 @@ test('migrates a previously configured executor and keeps its queue', async (con
     const task = store.createTask(todo.id, { title: 'Still automatic', description: '' }, []);
     assert.equal(store.claimMcpTask('project'), null);
     assert.equal(store.claimAgentRun().taskId, task.id);
+    const draft = store.createTask(planning.id, { title: 'Draft', description: '' }, []);
+    assert.equal(draft.agentRun, null);
+    assert.equal(store.claimAgentRun(), undefined);
+    const ready = store.editTask(draft.id, { title: 'Ready', description: 'Final text', columnId: todo.id }, []);
+    assert.equal(ready.agentRun.state, 'queued');
+    assert.equal(store.moveTask(draft.id, planning.id, null).agentRun.state, 'cancelled');
+    assert.equal(store.claimAgentRun(), undefined);
+    const rescheduled = store.moveTask(draft.id, todo.id, null);
+    assert.equal(rescheduled.agentRun.state, 'queued');
+    assert.equal(rescheduled.description, 'Final text');
     const saved = store.editProject('project', { name: 'Existing board', description: '', color: 'clay', agent: null });
     assert.equal(saved.agent, null);
     assert.equal(saved.codeDirectory, directory);
   } finally {
     store.close();
+  }
+  const reopened = openStore(location);
+  try {
+    assert.deepEqual(reopened.board('project').columns.map(({ name }) => name), ['Планирование', 'К выполнению', 'Custom column']);
+    assert.equal(reopened.board('deferred').columns.length, 2);
+  } finally {
+    reopened.close();
   }
 });
 
@@ -439,7 +484,8 @@ test('serves and reserves project cards through MCP with notes and original file
   const linked = await changed.json();
   assert.equal(linked.agent, null);
   assert.ok(linked.codeDirectory.endsWith('/code'));
-  const [todo, working, review] = columns;
+  const [planning, todo, working, review] = columns;
+  const planned = await create('/columns/' + planning.id + '/tasks', { title: 'Still a draft' });
   const response = await fetch(base + '/columns/' + todo.id + '/tasks', {
     method: 'POST', body: draft({ title: 'Inspect the image', description: 'Use the notes' }, 'card.png'),
   });
@@ -483,7 +529,10 @@ test('serves and reserves project cards through MCP with notes and original file
   const scope = { projectId: project.id, taskId: task.id };
   assert.deepEqual(payload(await call('list_projects', {})).projects.map(({ id }) => id), [project.id]);
   assert.ok((await call('list_tasks', { projectId: privateProject.id })).isError);
-  assert.equal(payload(await call('list_tasks', { projectId: project.id })).tasks[0].available, true);
+  const listed = payload(await call('list_tasks', { projectId: project.id })).tasks;
+  assert.equal(listed.find(({ id }) => id === planned.id).available, false);
+  assert.equal(listed.find(({ id }) => id === task.id).available, true);
+  assert.ok((await call('claim_task', { projectId: project.id, taskId: planned.id })).isError);
 
   const view = payload(await call('get_task', scope));
   assert.equal(view.task.description, 'Use the notes');

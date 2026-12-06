@@ -86,6 +86,7 @@ export interface Column {
   id: string;
   name: string;
   done: 0 | 1;
+  isPlanning: 0 | 1;
   tasks: TaskSummary[];
 }
 

@@ -112,7 +112,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             <option value="codex">{agentNames.codex}</option>
             <option value="claude">{agentNames.claude}</option>
           </select></label>
-          {provider && <p>Новые карточки в «К выполнению» запускаются автоматически в отдельной копии кода.</p>}
+          {provider && <p>Новые карточки и черновики, перенесённые из «Планирования» в «К выполнению», запускаются автоматически.</p>}
         </div>
         <ErrorMessage text={error} />
         <div className="form-actions project-editor-actions">

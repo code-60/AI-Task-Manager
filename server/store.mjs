@@ -37,7 +37,8 @@ export function openStore(filename) {
       projectId TEXT NOT NULL REFERENCES projects(id),
       name TEXT NOT NULL,
       position INTEGER NOT NULL,
-      done INTEGER NOT NULL DEFAULT 0
+      done INTEGER NOT NULL DEFAULT 0,
+      isPlanning INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS tasks (
@@ -129,6 +130,20 @@ export function openStore(filename) {
   }
 
   transaction(() => {
+    if (!all('PRAGMA table_info(columns)').some(({ name }) => name === 'isPlanning')) {
+      db.exec('ALTER TABLE columns ADD COLUMN isPlanning INTEGER NOT NULL DEFAULT 0');
+      for (const { id } of all('SELECT id FROM projects')) {
+        const existing = all('SELECT id, name, position FROM columns WHERE projectId = ? AND done = 0 ORDER BY position', id)
+          .find(({ name }) => ['планирование', 'отложено'].includes(name.toLocaleLowerCase('ru-RU')));
+        if (existing) {
+          run('UPDATE columns SET position = position + 1 WHERE projectId = ? AND position < ?', id, existing.position);
+          run('UPDATE columns SET position = 0, isPlanning = 1 WHERE id = ?', existing.id);
+        } else {
+          run('UPDATE columns SET position = position + 1 WHERE projectId = ?', id);
+          insertPlanningColumn(id);
+        }
+      }
+    }
     const taskColumns = new Set(all('PRAGMA table_info(tasks)').map(({ name }) => name));
     if (!taskColumns.has('archivedAt')) {
       db.exec('ALTER TABLE tasks ADD COLUMN archivedAt INTEGER');
@@ -189,6 +204,11 @@ export function openStore(filename) {
 
   function column(id) {
     return requireRow('columns', id, 'Колонка не найдена.');
+  }
+
+  function insertPlanningColumn(projectId) {
+    run("INSERT INTO columns (id, projectId, name, position, done, isPlanning) VALUES (?, ?, 'Планирование', 0, 0, 1)",
+      randomUUID(), projectId);
   }
 
   function task(id) {
@@ -261,13 +281,30 @@ export function openStore(filename) {
       const sourceOrder = all('SELECT id FROM tasks WHERE columnId = ? AND archivedAt IS NULL ORDER BY position', source.id)
         .map(({ id: taskId }) => taskId);
       rewriteOrder(source.id, sourceOrder);
-      if (target.name !== 'К выполнению') cancelQueuedRun(id);
+      if (!isTodoColumn(target)) cancelQueuedRun(id);
+      else if (source.isPlanning) enqueueAgentRun(id, target.projectId);
     }
     return source.id !== target.id || current.position !== index;
   }
 
   function cancelQueuedRun(id) {
     run("UPDATE agent_runs SET state = 'cancelled', message = 'Карточка убрана из очереди.' WHERE taskId = ? AND state = 'queued'", id);
+  }
+
+  function isTodoColumn(selected) {
+    return !selected.isPlanning && selected.name === 'К выполнению';
+  }
+
+  function enqueueAgentRun(taskId, projectId, now = Date.now()) {
+    const agent = projectAgent(projectId);
+    if (!agent) return;
+    run(`
+      INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt)
+      VALUES (?, ?, ?, ?, 'queued', ?)
+      ON CONFLICT(taskId) DO UPDATE SET id = excluded.id, provider = excluded.provider, codeDirectory = excluded.codeDirectory,
+        state = excluded.state, createdAt = excluded.createdAt, message = '', workspace = NULL
+      WHERE agent_runs.state = 'cancelled'
+    `, randomUUID(), taskId, agent.provider, agent.codeDirectory, now);
   }
 
   function insertAttachments(taskId, files) {
@@ -318,7 +355,7 @@ export function openStore(filename) {
   }
 
   function namedColumn(projectId, name) {
-    return get('SELECT id FROM columns WHERE projectId = ? AND name = ? ORDER BY position LIMIT 1', projectId, name);
+    return get('SELECT id FROM columns WHERE projectId = ? AND name = ? AND isPlanning = 0 ORDER BY position LIMIT 1', projectId, name);
   }
 
   function mcpContext(projectId, taskId) {
@@ -345,9 +382,10 @@ export function openStore(filename) {
       return transaction(() => {
         const id = randomUUID();
         run('INSERT INTO projects (id, name, description, color, createdAt) VALUES (?, ?, ?, ?, ?)', id, name, description, color, Date.now());
-        const insertColumn = db.prepare('INSERT INTO columns VALUES (?, ?, ?, ?, ?)');
+        insertPlanningColumn(id);
+        const insertColumn = db.prepare('INSERT INTO columns (id, projectId, name, position, done) VALUES (?, ?, ?, ?, ?)');
         for (const [position, [columnName, done]] of defaultColumns.entries()) {
-          insertColumn.run(randomUUID(), id, columnName, position, done);
+          insertColumn.run(randomUUID(), id, columnName, position + 1, done);
         }
         updateProjectSettings(id, codeDirectory, agent);
         return projectDetails(id);
@@ -519,15 +557,7 @@ export function openStore(filename) {
         run('INSERT INTO tasks (id, columnId, title, description, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
           id, columnId, title, description, nextTaskPosition(columnId), now, now);
         insertAttachments(id, files);
-        if (destination.name === 'К выполнению') {
-          const agent = projectAgent(destination.projectId);
-          if (agent) {
-            run(`
-              INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt)
-              VALUES (?, ?, ?, ?, 'queued', ?)
-            `, randomUUID(), id, agent.provider, agent.codeDirectory, now);
-          }
-        }
+        if (isTodoColumn(destination)) enqueueAgentRun(id, destination.projectId, now);
         return taskDetails(id);
       });
     },
@@ -622,13 +652,13 @@ export function openStore(filename) {
           JOIN tasks t ON t.id = j.taskId JOIN columns c ON c.id = t.columnId
           JOIN project_agents pa ON pa.projectId = c.projectId
           JOIN projects p ON p.id = c.projectId
-          WHERE j.state = 'queued' AND t.archivedAt IS NULL AND c.name = 'К выполнению'
+          WHERE j.state = 'queued' AND t.archivedAt IS NULL AND c.name = 'К выполнению' AND c.isPlanning = 0
             AND pa.provider = j.provider AND p.codeDirectory = j.codeDirectory
           ORDER BY j.createdAt, j.rowid LIMIT 1
         `);
         if (!queued) return;
         const selected = task(queued.taskId);
-        const workingColumn = get("SELECT id FROM columns WHERE projectId = ? AND name = 'В работе' ORDER BY position LIMIT 1", queued.projectId);
+        const workingColumn = namedColumn(queued.projectId, 'В работе');
         run("UPDATE agent_runs SET state = 'running' WHERE id = ?", queued.id);
         if (workingColumn) move(selected, workingColumn.id, null);
         touchTask(queued.taskId);
@@ -655,7 +685,7 @@ export function openStore(filename) {
         touchTask(job.taskId);
         if (state !== 'succeeded') return;
         const selected = task(job.taskId);
-        const review = get("SELECT id FROM columns WHERE projectId = ? AND name = 'На проверке' ORDER BY position LIMIT 1", job.projectId);
+        const review = namedColumn(job.projectId, 'На проверке');
         if (review && selected.archivedAt === null && selected.columnId === job.runningColumn) move(selected, review.id, null);
       });
     },
@@ -671,7 +701,7 @@ export function openStore(filename) {
         if (stopped?.provider === 'mcp' && selected.archivedAt === null) {
           const current = column(selected.columnId);
           const todo = namedColumn(current.projectId, 'К выполнению');
-          if (current.name === 'В работе' && todo) move(selected, todo.id, null);
+          if (!current.isPlanning && current.name === 'В работе' && todo) move(selected, todo.id, null);
         }
         if (stopped) touchTask(taskId);
         return stopped?.id;
@@ -684,7 +714,7 @@ export function openStore(filename) {
       mcpProject(projectId);
       return all(`
         SELECT t.id, t.title, t.createdAt, t.updatedAt, c.name AS column, j.state AS agentState,
-          (c.name = 'К выполнению' AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
+          (c.name = 'К выполнению' AND c.isPlanning = 0 AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
         FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
         WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
       `, projectId).map(({ available, ...task }) => ({ ...task, available: Boolean(available) }));
@@ -708,7 +738,7 @@ export function openStore(filename) {
         if (taskId) mcpTask(projectId, taskId);
         const candidate = get(`
           SELECT t.* FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
-          WHERE c.projectId = ? AND c.name = 'К выполнению' AND t.archivedAt IS NULL
+          WHERE c.projectId = ? AND c.name = 'К выполнению' AND c.isPlanning = 0 AND t.archivedAt IS NULL
             AND coalesce(j.state, '') NOT IN ('queued', 'running') AND (? IS NULL OR t.id = ?)
           ORDER BY c.position, t.position LIMIT 1
         `, projectId, taskId ?? null, taskId ?? null);
@@ -738,7 +768,8 @@ export function openStore(filename) {
         const state = outcome === 'review' ? 'succeeded' : 'cancelled';
         if (job?.state === state && job.message === message) return taskDetails(taskId);
         if (job?.state !== 'running') throw new RequestError(409, 'Назначение карточки больше не действует.');
-        if (column(current.columnId).name === 'В работе') {
+        const currentColumn = column(current.columnId);
+        if (!currentColumn.isPlanning && currentColumn.name === 'В работе') {
           const target = namedColumn(projectId, outcome === 'review' ? 'На проверке' : 'К выполнению');
           if (!target) throw new RequestError(409, 'На доске нет колонки для перевода задачи.');
           move(current, target.id, null);

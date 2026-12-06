@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
-import { Archive, ArchiveRestore, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
+import { Archive, ArchiveRestore, CalendarDays, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
 import { agentStates, errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
@@ -148,8 +148,8 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
               onDrop={(event) => { void drop(event, column.id, null); }}
             >
               <header className="column-header">
-                <span className={`status-icon status-${column.done ? 'done' : index % 3}`}>
-                  {column.done ? <Check size={12} /> : <Circle size={10} />}
+                <span className={`status-icon status-${column.done ? 'done' : Math.max(0, index - 1) % 3}`}>
+                  {column.isPlanning ? <CalendarDays size={12} /> : column.done ? <Check size={12} /> : <Circle size={10} />}
                 </span>
                 <h2>{column.name}</h2>
                 <span className="column-count">{column.tasks.length}</span>
