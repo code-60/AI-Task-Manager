@@ -13,7 +13,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [provider, setProvider] = useState<AgentProvider | ''>(project?.agent?.provider ?? '');
-  const [codeDirectory, setCodeDirectory] = useState(project?.agent?.codeDirectory ?? '');
+  const [codeDirectory, setCodeDirectory] = useState(project?.codeDirectory ?? '');
   const [picking, setPicking] = useState(false);
 
   async function submit(event: FormEvent) {
@@ -22,8 +22,9 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     setBusy(true);
     setError('');
     try {
-      const agent = provider ? { provider, codeDirectory: codeDirectory.trim() } : null;
-      const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', { ...draft, agent });
+      const agent = provider ? { provider } : null;
+      const fields = { ...draft, agent, codeDirectory: codeDirectory.trim() || null };
+      const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', fields);
       onSaved(result);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -99,22 +100,19 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
           </div>
         </fieldset>
         <div className="agent-settings">
-          <label>Исполнитель<select value={provider} disabled={busy || picking}
+          <label>Папка проекта<input required={Boolean(provider)} value={codeDirectory} placeholder="/Users/…/Projects/…"
+            disabled={busy || picking} onChange={(event) => setCodeDirectory(event.target.value)} /></label>
+          <button type="button" className="button secondary" disabled={busy || picking} onClick={() => { void pickFolder(); }}>
+            {picking ? 'Выбор папки…' : 'Выбрать папку'}
+          </button>
+          <p>Сохранённая папка связывает доску с проектом в Codex и Claude Code через MCP.</p>
+          <label>Автозапуск<select value={provider} disabled={busy || picking}
             onChange={(event) => setProvider(event.target.value as AgentProvider | '')}>
-            <option value="">Вручную</option>
+            <option value="">Выключен</option>
             <option value="codex">{agentNames.codex}</option>
             <option value="claude">{agentNames.claude}</option>
           </select></label>
-          {provider && (
-            <>
-              <label>Папка с кодом<input required value={codeDirectory} placeholder="/Users/…/Projects/…"
-                disabled={busy || picking} onChange={(event) => setCodeDirectory(event.target.value)} /></label>
-              <button type="button" className="button secondary" disabled={busy || picking} onClick={() => { void pickFolder(); }}>
-                {picking ? 'Выбор папки…' : 'Выбрать папку'}
-              </button>
-              <p>Новые карточки в «К выполнению» запускаются автоматически. Исполнитель получает задачу, заметки и вложения и работает в отдельной копии кода.</p>
-            </>
-          )}
+          {provider && <p>Новые карточки в «К выполнению» запускаются автоматически в отдельной копии кода.</p>}
         </div>
         <ErrorMessage text={error} />
         <div className="form-actions project-editor-actions">

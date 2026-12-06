@@ -4,9 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { openStore } from '../server/store.mjs';
 
 async function startServer(context, environment = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'ai-task-attachments-'));
@@ -353,4 +357,116 @@ if (args.includes('exec')) {
     assert.equal(await readFile(join(task.agentRun.workspace, 'index.txt'), 'utf8'), 'modified in the copy');
     assert.equal(await readFile(join(source, 'index.txt'), 'utf8'), 'source before the agent');
   }
+});
+
+test('migrates a previously configured executor and keeps its queue', async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), 'ai-task-migration-'));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const location = join(directory, 'tasks.sqlite');
+  const old = new DatabaseSync(location);
+  old.exec(`
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, color TEXT NOT NULL, createdAt INTEGER NOT NULL);
+    CREATE TABLE project_agents (projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, provider TEXT NOT NULL, codeDirectory TEXT NOT NULL);
+    INSERT INTO projects VALUES ('project', 'Existing board', '', 'clay', 0);
+  `);
+  old.prepare("INSERT INTO project_agents VALUES ('project', 'codex', ?)").run(directory);
+  old.close();
+
+  const store = openStore(location);
+  try {
+    assert.deepEqual({ ...store.board('project').project.agent }, { provider: 'codex', codeDirectory: directory });
+    assert.equal(store.board('project').project.codeDirectory, directory);
+    const todo = store.createColumn('project', 'К выполнению');
+    const task = store.createTask(todo.id, { title: 'Still automatic', description: '' }, []);
+    assert.equal(store.claimMcpTask('project'), null);
+    assert.equal(store.claimAgentRun().taskId, task.id);
+    const saved = store.editProject('project', { name: 'Existing board', description: '', color: 'clay', agent: null });
+    assert.equal(saved.agent, null);
+    assert.equal(saved.codeDirectory, directory);
+  } finally {
+    store.close();
+  }
+});
+
+test('serves and reserves project cards through MCP with notes and original files', { timeout: 20_000 }, async (context) => {
+  const { base, create, project, columns, dataDirectory } = await startServer(context);
+  const source = join(dirname(dataDirectory), 'code');
+  await mkdir(source);
+  const changed = await fetch(base + '/projects/' + project.id, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'MCP board', codeDirectory: source, agent: null }),
+  });
+  assert.equal(changed.status, 200);
+  const linked = await changed.json();
+  assert.equal(linked.agent, null);
+  assert.ok(linked.codeDirectory.endsWith('/code'));
+  const [todo, working, review] = columns;
+  const response = await fetch(base + '/columns/' + todo.id + '/tasks', {
+    method: 'POST', body: draft({ title: 'Inspect the image', description: 'Use the notes' }, 'card.png'),
+  });
+  assert.equal(response.status, 201);
+  const task = await response.json();
+  assert.equal(task.agentRun, null);
+
+  const picture = randomUUID();
+  const note = new FormData();
+  note.append('details', JSON.stringify({
+    id: randomUUID(), title: 'Project note', attachmentIds: [picture],
+    content: { type: 'doc', content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Project background' }] },
+      { type: 'noteAttachment', attrs: { id: picture } },
+    ] },
+  }));
+  const soundBytes = Buffer.from('sample original bytes');
+  note.append('files', new Blob([soundBytes], { type: 'audio/wav' }), 'note-audio.wav');
+  assert.equal((await fetch(base + '/projects/' + project.id + '/notes', { method: 'POST', body: note })).status, 201);
+  const privateProject = await create('/projects', { name: 'Unlinked' });
+
+  async function connect() {
+    const client = new Client({ name: 'test', version: '1.0.0' });
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: ['server/mcp.mjs'],
+      env: { ...process.env, AI_TASK_DATA_DIR: dataDirectory },
+      stderr: 'inherit',
+    });
+    context.after(() => client.close());
+    await client.connect(transport);
+    return client;
+  }
+  const [client, rival] = await Promise.all([connect(), connect()]);
+  assert.equal((await client.listTools()).tools.length, 6);
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const payload = (result) => {
+    assert.equal(Boolean(result.isError), false, result.content[0]?.text);
+    return JSON.parse(result.content[0].text);
+  };
+  const scope = { projectId: project.id, taskId: task.id };
+  assert.deepEqual(payload(await call('list_projects', {})).projects.map(({ id }) => id), [project.id]);
+  assert.ok((await call('list_tasks', { projectId: privateProject.id })).isError);
+  assert.equal(payload(await call('list_tasks', { projectId: project.id })).tasks[0].available, true);
+
+  const view = payload(await call('get_task', scope));
+  assert.equal(view.task.description, 'Use the notes');
+  assert.equal(view.notes[0].content.content[0].content[0].text, 'Project background');
+  assert.equal(view.task.attachments[0].filename, 'card.png');
+  const image = await call('read_attachment', { ...scope, id: task.attachments[0].id, kind: 'task' });
+  assert.equal(Boolean(image.isError), false);
+  assert.deepEqual(Buffer.from(image.content[1].data, 'base64'), png);
+  const audio = payload(await call('read_attachment', { ...scope, id: picture, kind: 'note' }));
+  assert.deepEqual(await readFile(audio.localPath), soundBytes);
+  assert.ok((await call('read_attachment', { ...scope, id: picture, kind: 'task' })).isError);
+
+  const claims = await Promise.all([call('claim_task', scope), rival.callTool({ name: 'claim_task', arguments: scope })]);
+  const claimed = payload(claims.find((result) => !result.isError));
+  assert.equal(claims.filter((result) => result.isError).length, 1);
+  assert.equal(claimed.task.columnId, working.id);
+  assert.equal(claimed.task.agent.provider, 'mcp');
+  assert.equal(claimed.notes[0].attachments[0].id, picture);
+  assert.ok((await call('submit_task', { ...scope, claimId: randomUUID(), outcome: 'review', report: 'Wrong claim' })).isError);
+  const report = { ...scope, claimId: claimed.claimId, outcome: 'review', report: 'Reviewed the image' };
+  const completed = payload(await call('submit_task', report)).task;
+  assert.equal(completed.columnId, review.id);
+  assert.equal(payload(await call('submit_task', report)).task.agent.report, 'Reviewed the image');
+  assert.equal((await (await fetch(base + '/tasks/' + task.id)).json()).agentRun.state, 'succeeded');
 });

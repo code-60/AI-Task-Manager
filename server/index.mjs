@@ -7,7 +7,7 @@ import express from 'express';
 import multer from 'multer';
 import { getSchema } from '@tiptap/core';
 import { NoteAttachment, NoteText } from '../shared/note-schema.ts';
-import { agentSettings, chooseCodeDirectory, createAgentWorker } from './agent-runner.mjs';
+import { automaticAgent, chooseCodeDirectory, createAgentWorker, projectCodeDirectory } from './agent-runner.mjs';
 import { sendZip, taskBundle } from './export.mjs';
 import { openStore, projectColors, RequestError } from './store.mjs';
 
@@ -81,7 +81,9 @@ async function projectFields(body) {
   const description = readText(body?.description, 'Описание проекта', 500);
   const color = body?.color ?? 'clay';
   if (!projectColors.includes(color)) throw new RequestError(400, 'Выберите цвет проекта.');
-  return { name, description, color, agent: await agentSettings(body?.agent, dataPath) };
+  const agent = automaticAgent(body?.agent);
+  const path = body?.codeDirectory === undefined ? body?.agent?.codeDirectory : body.codeDirectory;
+  return { name, description, color, agent, codeDirectory: await projectCodeDirectory(path, dataPath) };
 }
 
 api.get('/projects', (_request, response) => response.json(store.projects()));

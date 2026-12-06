@@ -155,10 +155,11 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
               <button type="button" className="button secondary" disabled={busy} onClick={() => {
                 void runAction(async () => {
                   const fresh = await stopTaskAgent(task.id);
-                  setTask({ ...task, agentRun: fresh.agentRun });
+                  setTask(fresh);
+                  setColumnId((draft) => draft === task.columnId ? fresh.columnId : draft);
                   onChange();
                 });
-              }}>Остановить запуск</button>
+              }}>{task.agentRun.provider === 'mcp' ? 'Снять назначение' : 'Остановить запуск'}</button>
             )}
           </div>
           {task.agentRun.workspace && (

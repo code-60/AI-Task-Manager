@@ -21,8 +21,8 @@ export function openStore(filename) {
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA foreign_keys = ON;
-    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 3000;
+    PRAGMA journal_mode = WAL;
 
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
@@ -83,8 +83,7 @@ export function openStore(filename) {
 
     CREATE TABLE IF NOT EXISTS project_agents (
       projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
-      provider TEXT NOT NULL,
-      codeDirectory TEXT NOT NULL
+      provider TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS agent_runs (
@@ -131,6 +130,16 @@ export function openStore(filename) {
     if (!all('PRAGMA table_info(tasks)').some(({ name }) => name === 'archivedAt')) {
       db.exec('ALTER TABLE tasks ADD COLUMN archivedAt INTEGER');
     }
+    if (!all('PRAGMA table_info(projects)').some(({ name }) => name === 'codeDirectory')) {
+      db.exec('ALTER TABLE projects ADD COLUMN codeDirectory TEXT');
+    }
+    if (all('PRAGMA table_info(project_agents)').some(({ name }) => name === 'codeDirectory')) {
+      db.exec(`
+        UPDATE projects SET codeDirectory = (SELECT codeDirectory FROM project_agents WHERE projectId = projects.id)
+        WHERE id IN (SELECT projectId FROM project_agents);
+        ALTER TABLE project_agents DROP COLUMN codeDirectory;
+      `);
+    }
   });
 
   function project(id) {
@@ -138,28 +147,34 @@ export function openStore(filename) {
   }
 
   function projectAgent(id) {
-    return get('SELECT provider, codeDirectory FROM project_agents WHERE projectId = ?', id) ?? null;
+    return get(`
+      SELECT a.provider, p.codeDirectory FROM project_agents a JOIN projects p ON p.id = a.projectId WHERE p.id = ?
+    `, id) ?? null;
   }
 
   function projectDetails(id) {
     return { ...project(id), agent: projectAgent(id) };
   }
 
-  function updateProjectAgent(id, agent) {
-    if (agent === undefined) return;
-    const previous = projectAgent(id);
-    if (previous?.provider === agent?.provider && previous?.codeDirectory === agent?.codeDirectory) return;
+  function updateProjectSettings(id, codeDirectory, agent) {
+    const previousDirectory = project(id).codeDirectory;
+    const previousProvider = projectAgent(id)?.provider ?? null;
+    const directory = codeDirectory === undefined ? previousDirectory : codeDirectory;
+    const provider = agent === undefined ? previousProvider : agent?.provider ?? null;
+    if (provider && !directory) throw new RequestError(400, 'Укажите папку проекта для автозапуска.');
+    if (previousDirectory === directory && previousProvider === provider) return;
     run(`
       UPDATE agent_runs SET state = 'cancelled', message = 'Настройки исполнителя изменились.'
       WHERE state = 'queued' AND taskId IN (
         SELECT t.id FROM tasks t JOIN columns c ON c.id = t.columnId WHERE c.projectId = ?
       )
     `, id);
-    if (agent) {
+    run('UPDATE projects SET codeDirectory = ? WHERE id = ?', directory, id);
+    if (provider) {
       run(`
-        INSERT INTO project_agents (projectId, provider, codeDirectory) VALUES (?, ?, ?)
-        ON CONFLICT(projectId) DO UPDATE SET provider = excluded.provider, codeDirectory = excluded.codeDirectory
-      `, id, agent.provider, agent.codeDirectory);
+        INSERT INTO project_agents (projectId, provider) VALUES (?, ?)
+        ON CONFLICT(projectId) DO UPDATE SET provider = excluded.provider
+      `, id, provider);
     } else {
       run('DELETE FROM project_agents WHERE projectId = ?', id);
     }
@@ -273,6 +288,37 @@ export function openStore(filename) {
     return { ...selected, content: JSON.parse(selected.content), attachments: noteAttachments(id).map(publicAttachment) };
   }
 
+  function projectNotes(projectId) {
+    return all('SELECT * FROM notes WHERE projectId = ? ORDER BY updatedAt DESC, rowid DESC', projectId)
+      .map((note) => ({ ...note, content: JSON.parse(note.content), attachments: noteAttachments(note.id) }));
+  }
+
+  function mcpProject(id) {
+    const selected = project(id);
+    if (!selected.codeDirectory) throw new RequestError(403, 'Сначала укажите папку проекта в настройках доски.');
+    return selected;
+  }
+
+  function mcpTask(projectId, taskId) {
+    const selected = activeTask(taskId);
+    if (column(selected.columnId).projectId !== projectId) throw new RequestError(404, 'Карточка в этом проекте не найдена.');
+    return selected;
+  }
+
+  function namedColumn(projectId, name) {
+    return get('SELECT id FROM columns WHERE projectId = ? AND name = ? ORDER BY position LIMIT 1', projectId, name);
+  }
+
+  function mcpContext(projectId, taskId) {
+    const selected = mcpProject(projectId);
+    const current = mcpTask(projectId, taskId);
+    return {
+      project: selected,
+      task: { ...taskDetails(taskId), column: column(current.columnId).name, attachments: attachments(taskId) },
+      notes: projectNotes(projectId),
+    };
+  }
+
   return {
     close: () => db.close(),
     projects: () => all(`
@@ -283,24 +329,24 @@ export function openStore(filename) {
         GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
     `),
 
-    createProject({ name, description, color, agent }) {
+    createProject({ name, description, color, codeDirectory, agent }) {
       return transaction(() => {
         const id = randomUUID();
-        run('INSERT INTO projects VALUES (?, ?, ?, ?, ?)', id, name, description, color, Date.now());
+        run('INSERT INTO projects (id, name, description, color, createdAt) VALUES (?, ?, ?, ?, ?)', id, name, description, color, Date.now());
         const insertColumn = db.prepare('INSERT INTO columns VALUES (?, ?, ?, ?, ?)');
         for (const [position, [columnName, done]] of defaultColumns.entries()) {
           insertColumn.run(randomUUID(), id, columnName, position, done);
         }
-        updateProjectAgent(id, agent);
+        updateProjectSettings(id, codeDirectory, agent);
         return projectDetails(id);
       });
     },
 
-    editProject(id, { name, description, color, agent }) {
+    editProject(id, { name, description, color, codeDirectory, agent }) {
       return transaction(() => {
         project(id);
         run('UPDATE projects SET name = ?, description = ?, color = ? WHERE id = ?', name, description, color, id);
-        updateProjectAgent(id, agent);
+        updateProjectSettings(id, codeDirectory, agent);
         return projectDetails(id);
       });
     },
@@ -529,7 +575,7 @@ export function openStore(filename) {
     },
 
     recoverAgentRuns() {
-      run("UPDATE agent_runs SET state = 'failed', message = 'Запуск прерван перезапуском приложения.' WHERE state = 'running'");
+      run("UPDATE agent_runs SET state = 'failed', message = 'Запуск прерван перезапуском приложения.' WHERE state = 'running' AND provider <> 'mcp'");
     },
 
     claimAgentRun() {
@@ -538,8 +584,9 @@ export function openStore(filename) {
           SELECT j.*, c.projectId FROM agent_runs j
           JOIN tasks t ON t.id = j.taskId JOIN columns c ON c.id = t.columnId
           JOIN project_agents pa ON pa.projectId = c.projectId
+          JOIN projects p ON p.id = c.projectId
           WHERE j.state = 'queued' AND t.archivedAt IS NULL AND c.name = 'К выполнению'
-            AND pa.provider = j.provider AND pa.codeDirectory = j.codeDirectory
+            AND pa.provider = j.provider AND p.codeDirectory = j.codeDirectory
           ORDER BY j.createdAt, j.rowid LIMIT 1
         `);
         if (!queued) return;
@@ -555,8 +602,7 @@ export function openStore(filename) {
       const selected = task(run.taskId);
       return {
         task: { ...selected, attachments: attachments(selected.id) },
-        notes: all('SELECT * FROM notes WHERE projectId = ? ORDER BY updatedAt DESC, rowid DESC', run.projectId)
-          .map((note) => ({ ...note, content: JSON.parse(note.content), attachments: noteAttachments(note.id) })),
+        notes: projectNotes(run.projectId),
       };
     },
 
@@ -575,12 +621,89 @@ export function openStore(filename) {
     },
 
     stopAgentRun(taskId) {
-      task(taskId);
-      const stopped = all(`
-        UPDATE agent_runs SET state = 'cancelled', message = 'Запуск остановлен пользователем.'
-        WHERE taskId = ? AND state IN ('queued', 'running') RETURNING id
-      `, taskId);
-      return stopped[0]?.id;
+      return transaction(() => {
+        const selected = task(taskId);
+        const [stopped] = all(`
+          UPDATE agent_runs SET state = 'cancelled',
+            message = CASE WHEN provider = 'mcp' THEN 'Назначение снято пользователем.' ELSE 'Запуск остановлен пользователем.' END
+          WHERE taskId = ? AND state IN ('queued', 'running') RETURNING id, provider
+        `, taskId);
+        if (stopped?.provider === 'mcp' && selected.archivedAt === null) {
+          const current = column(selected.columnId);
+          const todo = namedColumn(current.projectId, 'К выполнению');
+          if (current.name === 'В работе' && todo) move(selected, todo.id, null);
+        }
+        return stopped?.id;
+      });
+    },
+
+    mcpProjects: () => all('SELECT id, name, codeDirectory FROM projects WHERE codeDirectory IS NOT NULL ORDER BY name'),
+
+    mcpTasks(projectId) {
+      mcpProject(projectId);
+      return all(`
+        SELECT t.id, t.title, c.name AS column, j.state AS agentState,
+          (c.name = 'К выполнению' AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
+        FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
+        WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
+      `, projectId).map(({ available, ...task }) => ({ ...task, available: Boolean(available) }));
+    },
+
+    mcpContext,
+
+    mcpAttachment(projectId, taskId, id, kind) {
+      mcpProject(projectId);
+      mcpTask(projectId, taskId);
+      const file = kind === 'task'
+        ? get('SELECT * FROM attachments WHERE taskId = ? AND id = ?', taskId, id)
+        : get('SELECT a.* FROM note_attachments a JOIN notes n ON n.id = a.noteId WHERE n.projectId = ? AND a.id = ?', projectId, id);
+      if (!file) throw new RequestError(404, 'Вложение не найдено.');
+      return file;
+    },
+
+    claimMcpTask(projectId, taskId) {
+      return transaction(() => {
+        const selected = mcpProject(projectId);
+        if (taskId) mcpTask(projectId, taskId);
+        const candidate = get(`
+          SELECT t.* FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
+          WHERE c.projectId = ? AND c.name = 'К выполнению' AND t.archivedAt IS NULL
+            AND coalesce(j.state, '') NOT IN ('queued', 'running') AND (? IS NULL OR t.id = ?)
+          ORDER BY c.position, t.position LIMIT 1
+        `, projectId, taskId ?? null, taskId ?? null);
+        if (!candidate && taskId) throw new RequestError(409, 'Карточка недоступна для ручного запуска.');
+        if (!candidate) return null;
+        const working = namedColumn(projectId, 'В работе');
+        if (!working) throw new RequestError(409, 'На доске нужна колонка «В работе».');
+        const claimId = randomUUID();
+        run(`
+          INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt)
+          VALUES (?, ?, 'mcp', ?, 'running', ?)
+          ON CONFLICT(taskId) DO UPDATE SET id = excluded.id, provider = excluded.provider,
+            codeDirectory = excluded.codeDirectory, state = excluded.state, createdAt = excluded.createdAt,
+            message = '', workspace = NULL
+        `, claimId, candidate.id, selected.codeDirectory, Date.now());
+        move(candidate, working.id, null);
+        return { claimId, ...mcpContext(projectId, candidate.id) };
+      });
+    },
+
+    finishMcpTask(projectId, taskId, claimId, outcome, message) {
+      return transaction(() => {
+        mcpProject(projectId);
+        const current = mcpTask(projectId, taskId);
+        const job = get("SELECT * FROM agent_runs WHERE id = ? AND taskId = ? AND provider = 'mcp'", claimId, taskId);
+        const state = outcome === 'review' ? 'succeeded' : 'cancelled';
+        if (job?.state === state && job.message === message) return taskDetails(taskId);
+        if (job?.state !== 'running') throw new RequestError(409, 'Назначение карточки больше не действует.');
+        if (column(current.columnId).name === 'В работе') {
+          const target = namedColumn(projectId, outcome === 'review' ? 'На проверке' : 'К выполнению');
+          if (!target) throw new RequestError(409, 'На доске нет колонки для перевода задачи.');
+          move(current, target.id, null);
+        }
+        run('UPDATE agent_runs SET state = ?, message = ? WHERE id = ?', state, message, claimId);
+        return taskDetails(taskId);
+      });
     },
   };
 }

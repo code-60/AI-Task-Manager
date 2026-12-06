@@ -14,6 +14,7 @@ export interface ProjectFields {
   name: string;
   description: string;
   color: ProjectColor;
+  codeDirectory?: string | null;
   agent?: ProjectAgent | null;
 }
 
@@ -21,10 +22,10 @@ export type AgentProvider = 'codex' | 'claude';
 
 export interface ProjectAgent {
   provider: AgentProvider;
-  codeDirectory: string;
+  codeDirectory?: string;
 }
 
-export const agentNames = { codex: 'Codex', claude: 'Claude Code' } as const;
+export const agentNames = { codex: 'Codex', claude: 'Claude Code', mcp: 'Из чата через MCP' } as const;
 export const agentStates = {
   queued: 'В очереди',
   running: 'Агент работает',
@@ -37,7 +38,7 @@ export type AgentState = keyof typeof agentStates;
 
 export interface AgentRun {
   id: string;
-  provider: AgentProvider;
+  provider: AgentProvider | 'mcp';
   state: AgentState;
   message: string;
   workspace: string | null;

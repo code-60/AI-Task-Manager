@@ -23,7 +23,7 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
   const [target, setTarget] = useState<{ columnId: string; beforeId: string | null }>();
   const [moving, setMoving] = useState(false);
   const [tab, setTab] = useState(projectTab);
-  const watchAgent = tab === 'tasks' && Boolean(board?.project.agent || board?.columns.some((column) =>
+  const watchAgent = tab === 'tasks' && Boolean(board?.project.codeDirectory || board?.columns.some((column) =>
     column.tasks.some((task) => task.agentState === 'queued' || task.agentState === 'running')));
 
   useEffect(() => {

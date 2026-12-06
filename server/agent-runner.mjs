@@ -18,17 +18,23 @@ function inside(parent, child) {
   return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep));
 }
 
-export async function agentSettings(value, dataDirectory) {
+export function automaticAgent(value) {
   if (value === undefined || value === null) return value;
-  if (!providers.includes(value.provider) || typeof value.codeDirectory !== 'string' || !isAbsolute(value.codeDirectory)) {
-    throw new RequestError(400, 'Выберите исполнителя и укажите полный путь к папке с кодом.');
+  if (!providers.includes(value.provider)) throw new RequestError(400, 'Выберите исполнителя.');
+  return { provider: value.provider };
+}
+
+export async function projectCodeDirectory(value, dataDirectory) {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || !isAbsolute(value)) {
+    throw new RequestError(400, 'Укажите полный путь к папке проекта.');
   }
   try {
-    const directory = await realpath(value.codeDirectory);
+    const directory = await realpath(value);
     if (!(await lstat(directory)).isDirectory() || inside(directory, homedir()) || inside(await realpath(dataDirectory), directory)) {
       throw new Error('Invalid project directory');
     }
-    return { provider: value.provider, codeDirectory: directory };
+    return directory;
   } catch {
     throw new RequestError(400, 'Укажите доступную папку проекта на этом Mac.');
   }
@@ -236,14 +242,14 @@ export function createAgentWorker(store, dataDirectory, fileDirectory) {
   let active;
 
   async function execute(job, signal) {
-    const settings = await agentSettings(job, dataDirectory);
+    const sourceDirectory = await projectCodeDirectory(job.codeDirectory, dataDirectory);
     const bin = await executable(job.provider);
     signal.throwIfAborted();
     const directory = join(root, job.projectId, job.id);
     const workspace = join(directory, 'code');
     await mkdir(workspace, { recursive: true, mode: 0o700 });
     const env = environment();
-    await snapshot(settings.codeDirectory, workspace, await realpath(dataDirectory), env, signal);
+    await snapshot(sourceDirectory, workspace, await realpath(dataDirectory), env, signal);
     const input = await writeContext(store.agentContext(job), workspace, fileDirectory, signal);
     store.recordAgentWorkspace(job.id, workspace);
     const args = await providerArguments(job.provider, directory, workspace, bin);
