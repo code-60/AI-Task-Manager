@@ -5,6 +5,12 @@ import { agentNames, agentStates, errorMessage, exportMarkdown, get, removeAttac
 import { ErrorMessage, Modal } from './shared';
 
 type PendingFile = { id: string; file: File };
+const taskDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'medium' });
+
+function TaskTimestamp({ value }: { value: number | null }) {
+  if (value == null) return <span>Нет данных</span>;
+  return <time dateTime={new Date(value).toISOString()}>{taskDate.format(value)}</time>;
+}
 
 export function TaskEditor({ initialTask, initialColumnId, columns, onChange, onClose }: {
   initialTask?: Task;
@@ -42,7 +48,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
     const timer = window.setInterval(() => {
       void get<Task>(`/tasks/${taskId}`).then((fresh) => {
         if (!current) return;
-        setTask((previous) => previous && { ...previous, columnId: fresh.columnId, agentRun: fresh.agentRun });
+        setTask((previous) => previous && { ...previous, columnId: fresh.columnId, agentRun: fresh.agentRun, updatedAt: fresh.updatedAt });
         setColumnId((draft) => draft === savedColumn ? fresh.columnId : draft);
       }).catch(() => {});
     }, 1800);
@@ -174,6 +180,10 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
             Название
             <input className="task-title-input" value={title} disabled={busy} maxLength={180} autoFocus required onChange={(event) => setTitle(event.target.value)} />
           </label>
+          {task && <dl className="task-dates">
+            <div><dt>Создана</dt><dd><TaskTimestamp value={task.createdAt} /></dd></div>
+            <div><dt>Обновлена</dt><dd><TaskTimestamp value={task.updatedAt} /></dd></div>
+          </dl>}
           <label className="move-field">
             Колонка
             <select value={columnId} disabled={busy} onChange={(event) => setColumnId(event.target.value)}>
@@ -250,12 +260,13 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
                   {task.attachments.map((item) => (
                     <AttachmentCard key={item.id} file={item} disabled={busy} onCaption={(caption) => runAction(async () => {
                       const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { caption });
-                      setTask({ ...task, attachments: updated.attachments });
+                      setTask({ ...task, attachments: updated.attachments, updatedAt: updated.updatedAt });
                     })} onRemove={() => {
                       if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
                       void runAction(async () => {
                         await removeAttachment(item.id);
-                        setTask({ ...task, attachments: task.attachments.filter((file) => file.id !== item.id) });
+                        const updated = await get<Task>(`/tasks/${task.id}`);
+                        setTask({ ...task, attachments: updated.attachments, updatedAt: updated.updatedAt });
                         onChange();
                       });
                     }} />
@@ -322,7 +333,7 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
     <article className={`attachment-card${!image && !video ? ' audio-attachment' : ''}`}>
       <div className={`media-preview${!image && !video ? ' audio-preview' : ''}`}>
         {previewError ? <FileType size={28} aria-label="Предпросмотр недоступен" />
-          : image ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={file.caption || file.filename} loading="lazy" onError={() => setPreviewError(true)} /></a>
+          : image ? <a href={url} target="_blank" rel="noreferrer"><img src={`${url}/thumbnail`} alt={file.caption || file.filename} loading="lazy" onError={() => setPreviewError(true)} /></a>
           : video ? <video src={url} controls preload="metadata" aria-label={file.filename} onError={() => setPreviewError(true)} />
           : <audio src={url} controls preload="metadata" aria-label={file.filename} onError={() => setPreviewError(true)} />}
       </div>

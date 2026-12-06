@@ -59,14 +59,17 @@ function draft(details, name) {
 }
 
 test('serves an uploaded attachment from a hidden data directory', { timeout: 10_000 }, async (context) => {
-  const { base, create, columns } = await startServer(context);
+  const { base, create, project, columns } = await startServer(context);
   const task = await create('/columns/' + columns[0].id + '/tasks', { title: 'Test task' });
+  assert.ok(task.createdAt > 0);
+  assert.equal(task.updatedAt, task.createdAt);
 
   const upload = new FormData();
   upload.append('files', new Blob([png], { type: 'image/png' }), 'скриншот.png');
   const saved = await fetch(base + '/tasks/' + task.id + '/attachments', { method: 'POST', body: upload });
   assert.equal(saved.status, 201);
-  const { attachments: [attachment] } = await saved.json();
+  const { updatedAt, attachments: [attachment] } = await saved.json();
+  assert.ok(updatedAt > task.updatedAt);
   const url = base + '/attachments/' + attachment.id;
 
   const preview = await fetch(url);
@@ -78,6 +81,30 @@ test('serves an uploaded attachment from a hidden data directory', { timeout: 10
   assert.equal(download.status, 200);
   assert.match(download.headers.get('content-disposition'), /^attachment;/);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), png);
+
+  const getBoardTask = async () => (await (await fetch(base + '/projects/' + project.id)).json()).columns[0].tasks[0];
+  const summary = await getBoardTask();
+  assert.equal(summary.photoId, attachment.id);
+  assert.equal(summary.updatedAt, updatedAt);
+  const thumbnail = await fetch(url + '/thumbnail');
+  assert.equal(thumbnail.status, 200);
+  assert.equal(thumbnail.headers.get('content-type'), process.platform === 'darwin' ? 'image/jpeg' : 'image/png');
+  const previewBytes = Buffer.from(await thumbnail.arrayBuffer());
+  assert.deepEqual(previewBytes.subarray(0, 2), process.platform === 'darwin' ? Buffer.from([0xff, 0xd8]) : png.subarray(0, 2));
+
+  const caption = await fetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ caption: 'Screenshot' }),
+  });
+  assert.equal(caption.status, 200);
+  const captioned = await caption.json();
+  assert.equal(captioned.createdAt, task.createdAt);
+  assert.ok(captioned.updatedAt > updatedAt);
+  assert.equal((await fetch(url, { method: 'DELETE' })).status, 204);
+  const withoutPhoto = await getBoardTask();
+  assert.equal(withoutPhoto.photoId, null);
+  assert.ok(withoutPhoto.updatedAt > captioned.updatedAt);
 });
 
 test('saves task fields and new attachments together', { timeout: 10_000 }, async (context) => {
@@ -120,6 +147,8 @@ test('saves task fields and new attachments together', { timeout: 10_000 }, asyn
   assert.equal(updated.title, 'Edited task');
   assert.equal(updated.description, 'Edited text');
   assert.equal(updated.columnId, next.id);
+  assert.equal(updated.createdAt, task.createdAt);
+  assert.ok(updated.updatedAt > task.updatedAt);
   assert.deepEqual(updated.attachments.map((attachment) => attachment.filename), ['первый.png', 'второй.png']);
 });
 
@@ -367,7 +396,11 @@ test('migrates a previously configured executor and keeps its queue', async (con
   old.exec(`
     CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, color TEXT NOT NULL, createdAt INTEGER NOT NULL);
     CREATE TABLE project_agents (projectId TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, provider TEXT NOT NULL, codeDirectory TEXT NOT NULL);
+    CREATE TABLE columns (id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, position INTEGER NOT NULL, done INTEGER NOT NULL);
+    CREATE TABLE tasks (id TEXT PRIMARY KEY, columnId TEXT NOT NULL REFERENCES columns(id), title TEXT NOT NULL, description TEXT NOT NULL, position INTEGER NOT NULL);
     INSERT INTO projects VALUES ('project', 'Existing board', '', 'clay', 0);
+    INSERT INTO columns VALUES ('todo', 'project', 'К выполнению', 0, 0);
+    INSERT INTO tasks VALUES ('legacy', 'todo', 'Existing card', '', 0);
   `);
   old.prepare("INSERT INTO project_agents VALUES ('project', 'codex', ?)").run(directory);
   old.close();
@@ -376,7 +409,13 @@ test('migrates a previously configured executor and keeps its queue', async (con
   try {
     assert.deepEqual({ ...store.board('project').project.agent }, { provider: 'codex', codeDirectory: directory });
     assert.equal(store.board('project').project.codeDirectory, directory);
-    const todo = store.createColumn('project', 'К выполнению');
+    const [todo] = store.board('project').columns;
+    assert.equal(store.taskDetails('legacy').createdAt, null);
+    assert.equal(store.taskDetails('legacy').updatedAt, null);
+    const edited = store.editTask('legacy', { title: 'Updated card', description: '' }, []);
+    assert.equal(edited.createdAt, null);
+    assert.ok(edited.updatedAt > 0);
+    store.setTaskArchived('legacy', true);
     const task = store.createTask(todo.id, { title: 'Still automatic', description: '' }, []);
     assert.equal(store.claimMcpTask('project'), null);
     assert.equal(store.claimAgentRun().taskId, task.id);

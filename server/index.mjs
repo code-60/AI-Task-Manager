@@ -1,8 +1,12 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import express from 'express';
 import multer from 'multer';
 import { getSchema } from '@tiptap/core';
@@ -34,6 +38,7 @@ const agentWorker = createAgentWorker(store, dataPath, fileDirectory);
 const app = express();
 const server = createServer(app);
 const api = express.Router();
+const exec = promisify(execFile);
 app.disable('x-powered-by');
 
 function removeQueuedFiles() {
@@ -222,6 +227,24 @@ function sendAttachment(response, file, download) {
 
 api.get('/attachments/:id', (request, response) => {
   sendAttachment(response, store.attachment(request.params.id), request.query.download === '1');
+});
+api.get('/attachments/:id/thumbnail', async (request, response) => {
+  const file = store.attachment(request.params.id);
+  if (!allowedMedia.has(file.mime) || !file.mime.startsWith('image/')) {
+    throw new RequestError(404, 'Предпросмотр недоступен.');
+  }
+  if (process.platform !== 'darwin') return sendAttachment(response, file, false);
+
+  const directory = await mkdtemp(join(tmpdir(), 'ai-task-photo-'));
+  const thumbnail = join(directory, 'photo.jpg');
+  try {
+    await exec('/usr/bin/sips', ['-s', 'format', 'jpeg', '-Z', '320', join(fileDirectory, file.storedName), '--out', thumbnail], { timeout: 5000 });
+    response.type('image/jpeg').set('X-Content-Type-Options', 'nosniff').send(await readFile(thumbnail));
+  } catch {
+    sendAttachment(response, file, false);
+  } finally {
+    await rm(directory, { recursive: true, force: true }).catch(console.error);
+  }
 });
 api.patch('/attachments/:id', (request, response) => {
   const caption = readText(request.body?.caption, 'Подпись', 500);

@@ -30,9 +30,9 @@ function attachmentDetails({ id, filename, mime, size, caption, storedName }, ki
   return { id, filename, mime, size, caption, kind, localPath: join(dataDirectory, 'attachments', storedName) };
 }
 
-function taskSummary({ id, title, columnId, column, description, agentRun }) {
+function taskSummary({ id, title, columnId, column, description, createdAt, updatedAt, agentRun }) {
   return {
-    id, title, columnId, column, description,
+    id, title, columnId, column, description, createdAt, updatedAt,
     agent: agentRun && { provider: agentRun.provider, state: agentRun.state, report: agentRun.message },
   };
 }

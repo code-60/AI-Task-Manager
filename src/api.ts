@@ -62,11 +62,14 @@ export interface TaskSummary {
   id: string;
   title: string;
   columnId: string;
+  createdAt: number | null;
+  updatedAt: number | null;
   attachmentCount: number;
+  photoId: string | null;
   agentState?: AgentState | null;
 }
 
-export interface Task extends Omit<TaskSummary, 'attachmentCount'> {
+export interface Task extends Omit<TaskSummary, 'attachmentCount' | 'photoId'> {
   description: string;
   attachments: Attachment[];
   agentRun: AgentRun | null;

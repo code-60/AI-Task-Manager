@@ -355,8 +355,7 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
   width: 100%;
   position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 9px;
   font-size: 14px;
   font-weight: 620;
@@ -371,7 +370,9 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
   cursor: grab;
   overflow-wrap: anywhere;
 }
-.task-card > span { max-width: 100%; }
+.task-card-content { display: grid; justify-items: start; gap: 8px; flex: 1; min-width: 0; }
+.task-card-content > span { max-width: 100%; }
+.task-thumbnail { flex: none; object-fit: cover; border-radius: 6px; background: var(--line); }
 .task-card:hover { border-color: #bd8e78; }
 .task-card.is-dragging { opacity: .45; }
 .task-card.drop-before::before {
@@ -555,6 +556,9 @@ textarea { resize: vertical; }
 .task-fields { display: grid; align-content: start; gap: 11px; min-width: 0; }
 .task-title-label { display: grid; gap: 4px; }
 .task-title-label .task-title-input { font-size: 24px; font-weight: 680; letter-spacing: -.045em; }
+.task-dates { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; color: var(--muted); font-size: 12px; }
+.task-dates dt { font-weight: 650; }
+.task-dates dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
 .move-field { display: grid; justify-self: start; min-width: 155px; }
 .description-header, .attachment-title {
   display: flex;

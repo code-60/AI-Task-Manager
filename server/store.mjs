@@ -46,7 +46,9 @@ export function openStore(filename) {
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       position INTEGER NOT NULL,
-      archivedAt INTEGER
+      archivedAt INTEGER,
+      createdAt INTEGER,
+      updatedAt INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS attachments (
@@ -127,9 +129,12 @@ export function openStore(filename) {
   }
 
   transaction(() => {
-    if (!all('PRAGMA table_info(tasks)').some(({ name }) => name === 'archivedAt')) {
+    const taskColumns = new Set(all('PRAGMA table_info(tasks)').map(({ name }) => name));
+    if (!taskColumns.has('archivedAt')) {
       db.exec('ALTER TABLE tasks ADD COLUMN archivedAt INTEGER');
     }
+    if (!taskColumns.has('createdAt')) db.exec('ALTER TABLE tasks ADD COLUMN createdAt INTEGER');
+    if (!taskColumns.has('updatedAt')) db.exec('ALTER TABLE tasks ADD COLUMN updatedAt INTEGER');
     if (!all('PRAGMA table_info(projects)').some(({ name }) => name === 'codeDirectory')) {
       db.exec('ALTER TABLE projects ADD COLUMN codeDirectory TEXT');
     }
@@ -163,12 +168,14 @@ export function openStore(filename) {
     const provider = agent === undefined ? previousProvider : agent?.provider ?? null;
     if (provider && !directory) throw new RequestError(400, 'Укажите папку проекта для автозапуска.');
     if (previousDirectory === directory && previousProvider === provider) return;
-    run(`
+    const cancelled = all(`
       UPDATE agent_runs SET state = 'cancelled', message = 'Настройки исполнителя изменились.'
       WHERE state = 'queued' AND taskId IN (
         SELECT t.id FROM tasks t JOIN columns c ON c.id = t.columnId WHERE c.projectId = ?
       )
+      RETURNING taskId
     `, id);
+    for (const { taskId } of cancelled) touchTask(taskId);
     run('UPDATE projects SET codeDirectory = ? WHERE id = ?', directory, id);
     if (provider) {
       run(`
@@ -218,6 +225,10 @@ export function openStore(filename) {
     return { ...selected, attachments: attachments(id).map(publicAttachment), agentRun };
   }
 
+  function touchTask(id) {
+    run('UPDATE tasks SET updatedAt = max(coalesce(updatedAt, 0) + 1, ?) WHERE id = ?', Date.now(), id);
+  }
+
   function rewriteOrder(columnId, taskIds) {
     const update = db.prepare('UPDATE tasks SET columnId = ?, position = ? WHERE id = ?');
     for (const [position, id] of taskIds.entries()) update.run(columnId, position, id);
@@ -237,7 +248,7 @@ export function openStore(filename) {
     if (source.projectId !== target.projectId) {
       throw new RequestError(400, 'Выберите колонку этого проекта.');
     }
-    if (beforeId === id && source.id === target.id) return;
+    if (beforeId === id && source.id === target.id) return false;
 
     const targetOrder = all('SELECT id FROM tasks WHERE columnId = ? AND archivedAt IS NULL AND id <> ? ORDER BY position', target.id, id)
       .map(({ id: taskId }) => taskId);
@@ -252,6 +263,7 @@ export function openStore(filename) {
       rewriteOrder(source.id, sourceOrder);
       if (target.name !== 'К выполнению') cancelQueuedRun(id);
     }
+    return source.id !== target.id || current.position !== index;
   }
 
   function cancelQueuedRun(id) {
@@ -450,8 +462,10 @@ export function openStore(filename) {
       const columns = all('SELECT * FROM columns WHERE projectId = ? ORDER BY position', id);
       for (const current of columns) {
         current.tasks = all(`
-          SELECT t.id, t.title, t.columnId, j.state AS agentState,
-            (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount
+          SELECT t.id, t.title, t.columnId, t.createdAt, t.updatedAt, j.state AS agentState,
+            (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount,
+            (SELECT a.id FROM attachments a WHERE a.taskId = t.id AND a.mime LIKE 'image/%'
+              ORDER BY a.rowid LIMIT 1) AS photoId
           FROM tasks t LEFT JOIN agent_runs j ON j.taskId = t.id
           WHERE t.columnId = ? AND t.archivedAt IS NULL ORDER BY t.position
         `, current.id);
@@ -484,10 +498,12 @@ export function openStore(filename) {
         column(id);
         run('UPDATE columns SET name = ? WHERE id = ?', name, id);
         if (name !== 'К выполнению') {
-          run(`
+          const cancelled = all(`
             UPDATE agent_runs SET state = 'cancelled', message = 'Входная колонка переименована.'
             WHERE state = 'queued' AND taskId IN (SELECT id FROM tasks WHERE columnId = ?)
+            RETURNING taskId
           `, id);
+          for (const { taskId } of cancelled) touchTask(taskId);
         }
         return column(id);
       });
@@ -499,8 +515,9 @@ export function openStore(filename) {
       return transaction(() => {
         const destination = column(columnId);
         const id = randomUUID();
-        run('INSERT INTO tasks (id, columnId, title, description, position) VALUES (?, ?, ?, ?, ?)',
-          id, columnId, title, description, nextTaskPosition(columnId));
+        const now = Date.now();
+        run('INSERT INTO tasks (id, columnId, title, description, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          id, columnId, title, description, nextTaskPosition(columnId), now, now);
         insertAttachments(id, files);
         if (destination.name === 'К выполнению') {
           const agent = projectAgent(destination.projectId);
@@ -508,7 +525,7 @@ export function openStore(filename) {
             run(`
               INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt)
               VALUES (?, ?, ?, ?, 'queued', ?)
-            `, randomUUID(), id, agent.provider, agent.codeDirectory, Date.now());
+            `, randomUUID(), id, agent.provider, agent.codeDirectory, now);
           }
         }
         return taskDetails(id);
@@ -521,13 +538,18 @@ export function openStore(filename) {
         if (columnId && columnId !== current.columnId) move(current, columnId, null);
         run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
         insertAttachments(id, files);
+        if (title !== current.title || description !== current.description || (columnId && columnId !== current.columnId) || files.length) {
+          touchTask(id);
+        }
         return taskDetails(id);
       });
     },
 
     moveTask(id, columnId, beforeId) {
-      transaction(() => move(activeTask(id), columnId, beforeId));
-      return taskDetails(id);
+      return transaction(() => {
+        if (move(activeTask(id), columnId, beforeId)) touchTask(id);
+        return taskDetails(id);
+      });
     },
 
     setTaskArchived(id, archived) {
@@ -536,9 +558,11 @@ export function openStore(filename) {
         if (archived && current.archivedAt === null) {
           run('UPDATE tasks SET archivedAt = ? WHERE id = ?', Date.now(), id);
           cancelQueuedRun(id);
+          touchTask(id);
         }
         if (!archived && current.archivedAt !== null) {
           run('UPDATE tasks SET archivedAt = NULL, position = ? WHERE id = ?', nextTaskPosition(current.columnId), id);
+          touchTask(id);
         }
       });
     },
@@ -547,6 +571,7 @@ export function openStore(filename) {
       return transaction(() => {
         activeTask(taskId);
         insertAttachments(taskId, files);
+        if (files.length) touchTask(taskId);
         return taskDetails(taskId);
       });
     },
@@ -554,9 +579,14 @@ export function openStore(filename) {
     attachment,
 
     editAttachment(id, caption) {
-      const selected = attachmentForEdit(id);
-      run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
-      return taskDetails(selected.taskId);
+      return transaction(() => {
+        const selected = attachmentForEdit(id);
+        if (selected.caption !== caption) {
+          run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
+          touchTask(selected.taskId);
+        }
+        return taskDetails(selected.taskId);
+      });
     },
 
     removeAttachment(id) {
@@ -564,6 +594,7 @@ export function openStore(filename) {
         const selected = attachmentForEdit(id);
         queueFileDeletions([selected]);
         run('DELETE FROM attachments WHERE id = ?', id);
+        touchTask(selected.taskId);
       });
     },
 
@@ -575,7 +606,13 @@ export function openStore(filename) {
     },
 
     recoverAgentRuns() {
-      run("UPDATE agent_runs SET state = 'failed', message = 'Запуск прерван перезапуском приложения.' WHERE state = 'running' AND provider <> 'mcp'");
+      transaction(() => {
+        const interrupted = all(`
+          UPDATE agent_runs SET state = 'failed', message = 'Запуск прерван перезапуском приложения.'
+          WHERE state = 'running' AND provider <> 'mcp' RETURNING taskId
+        `);
+        for (const { taskId } of interrupted) touchTask(taskId);
+      });
     },
 
     claimAgentRun() {
@@ -594,6 +631,7 @@ export function openStore(filename) {
         const workingColumn = get("SELECT id FROM columns WHERE projectId = ? AND name = 'В работе' ORDER BY position LIMIT 1", queued.projectId);
         run("UPDATE agent_runs SET state = 'running' WHERE id = ?", queued.id);
         if (workingColumn) move(selected, workingColumn.id, null);
+        touchTask(queued.taskId);
         return { ...queued, runningColumn: workingColumn?.id ?? selected.columnId };
       });
     },
@@ -613,7 +651,9 @@ export function openStore(filename) {
     finishAgentRun(job, state, message) {
       transaction(() => {
         const changed = run("UPDATE agent_runs SET state = ?, message = ? WHERE id = ? AND state = 'running'", state, message, job.id);
-        if (!changed.changes || state !== 'succeeded') return;
+        if (!changed.changes) return;
+        touchTask(job.taskId);
+        if (state !== 'succeeded') return;
         const selected = task(job.taskId);
         const review = get("SELECT id FROM columns WHERE projectId = ? AND name = 'На проверке' ORDER BY position LIMIT 1", job.projectId);
         if (review && selected.archivedAt === null && selected.columnId === job.runningColumn) move(selected, review.id, null);
@@ -633,6 +673,7 @@ export function openStore(filename) {
           const todo = namedColumn(current.projectId, 'К выполнению');
           if (current.name === 'В работе' && todo) move(selected, todo.id, null);
         }
+        if (stopped) touchTask(taskId);
         return stopped?.id;
       });
     },
@@ -642,7 +683,7 @@ export function openStore(filename) {
     mcpTasks(projectId) {
       mcpProject(projectId);
       return all(`
-        SELECT t.id, t.title, c.name AS column, j.state AS agentState,
+        SELECT t.id, t.title, t.createdAt, t.updatedAt, c.name AS column, j.state AS agentState,
           (c.name = 'К выполнению' AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
         FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
         WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
@@ -684,6 +725,7 @@ export function openStore(filename) {
             message = '', workspace = NULL
         `, claimId, candidate.id, selected.codeDirectory, Date.now());
         move(candidate, working.id, null);
+        touchTask(candidate.id);
         return { claimId, ...mcpContext(projectId, candidate.id) };
       });
     },
@@ -702,6 +744,7 @@ export function openStore(filename) {
           move(current, target.id, null);
         }
         run('UPDATE agent_runs SET state = ?, message = ? WHERE id = ?', state, message, claimId);
+        touchTask(taskId);
         return taskDetails(taskId);
       });
     },

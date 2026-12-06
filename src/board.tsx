@@ -171,9 +171,23 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                     onDrop={(event) => { void drop(event, column.id, item.id); }}
                     onClick={() => { void openTask(item.id); }}
                   >
-                    <span>{item.title}</span>
-                    {item.agentState && <span className={`task-agent-state state-${item.agentState}`}>{agentStates[item.agentState]}</span>}
-                    {item.attachmentCount > 0 && <span className="task-files" aria-label={`Вложения: ${item.attachmentCount}`}><Paperclip size={14} />{item.attachmentCount}</span>}
+                    <span className="task-card-content">
+                      <span>{item.title}</span>
+                      {item.agentState && <span className={`task-agent-state state-${item.agentState}`}>{agentStates[item.agentState]}</span>}
+                      {item.attachmentCount > 0 && <span className="task-files" aria-label={`Вложения: ${item.attachmentCount}`}><Paperclip size={14} />{item.attachmentCount}</span>}
+                    </span>
+                    {item.photoId && <img
+                      key={item.photoId}
+                      className="task-thumbnail"
+                      src={`/api/attachments/${item.photoId}/thumbnail`}
+                      alt=""
+                      width={72}
+                      height={54}
+                      loading="lazy"
+                      decoding="async"
+                      draggable={false}
+                      onError={(event) => { event.currentTarget.hidden = true; }}
+                    />}
                   </button>
                 ))}
               </div>
