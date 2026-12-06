@@ -3,7 +3,7 @@ import { Archive, ArchiveRestore, Check, Circle, MoreHorizontal, Paperclip, Plus
 import { agentStates, errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
-import { TaskEditor } from './task';
+import { TaskEditor, TaskTimestamp } from './task';
 
 const NotesScreen = lazy(() => import('./notes'));
 type ProjectTab = 'tasks' | 'notes';
@@ -188,6 +188,10 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                       draggable={false}
                       onError={(event) => { event.currentTarget.hidden = true; }}
                     />}
+                    <span className="task-card-dates">
+                      <span><span>Создана</span><TaskTimestamp value={item.createdAt} compact /></span>
+                      <span><span>Обновлена</span><TaskTimestamp value={item.updatedAt} compact /></span>
+                    </span>
                   </button>
                 ))}
               </div>

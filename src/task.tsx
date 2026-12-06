@@ -6,10 +6,11 @@ import { ErrorMessage, Modal } from './shared';
 
 type PendingFile = { id: string; file: File };
 const taskDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'medium' });
+const compactTaskDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
 
-function TaskTimestamp({ value }: { value: number | null }) {
+export function TaskTimestamp({ value, compact = false }: { value: number | null; compact?: boolean }) {
   if (value == null) return <span>Нет данных</span>;
-  return <time dateTime={new Date(value).toISOString()}>{taskDate.format(value)}</time>;
+  return <time dateTime={new Date(value).toISOString()}>{(compact ? compactTaskDate : taskDate).format(value)}</time>;
 }
 
 export function TaskEditor({ initialTask, initialColumnId, columns, onChange, onClose }: {

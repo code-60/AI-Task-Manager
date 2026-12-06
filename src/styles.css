@@ -354,7 +354,8 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
 .task-card {
   width: 100%;
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
   font-size: 14px;
@@ -370,9 +371,19 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
   cursor: grab;
   overflow-wrap: anywhere;
 }
-.task-card-content { display: grid; justify-items: start; gap: 8px; flex: 1; min-width: 0; }
+.task-card-content { display: grid; justify-items: start; gap: 8px; min-width: 0; }
 .task-card-content > span { max-width: 100%; }
-.task-thumbnail { flex: none; object-fit: cover; border-radius: 6px; background: var(--line); }
+.task-thumbnail { object-fit: cover; border-radius: 6px; background: var(--line); }
+.task-card-dates {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.task-card-dates > span { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; }
 .task-card:hover { border-color: #bd8e78; }
 .task-card.is-dragging { opacity: .45; }
 .task-card.drop-before::before {
