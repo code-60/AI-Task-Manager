@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Trash2, Upload, X } from 'lucide-react';
+import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { maxTaskTagLength, maxTaskTags, normalizeTaskTags } from '../shared/task-tags';
 import { agentNames, agentStates, errorMessage, exportMarkdown, get, removeAttachment, save, saveTask, setTaskArchived, stopTaskAgent, type Attachment, type Column, type Task } from './api';
 import { ErrorMessage, Modal } from './shared';
 
@@ -34,6 +35,8 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
   const [title, setTitle] = useState(initialTask?.title ?? '');
   const [description, setDescription] = useState(initialTask?.description ?? '');
   const [columnId, setColumnId] = useState(initialColumnId);
+  const [tags, setTags] = useState(initialTask?.tags ?? []);
+  const [tagInput, setTagInput] = useState('');
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [view, setView] = useState<'edit' | 'preview'>('edit');
   const [busy, setBusy] = useState(false);
@@ -45,9 +48,14 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
   const [dropActive, setDropActive] = useState(false);
   const formId = useId();
   const descriptionId = useId();
+  const tagInputId = useId();
+  const tagListId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
+  const suggestedTags = normalizeTaskTags(columns.flatMap((column) => column.tasks.flatMap((item) => item.tags ?? [])));
+  const nextTags = normalizeTaskTags([...tags, tagInput]);
+  const tagsChanged = JSON.stringify(nextTags) !== JSON.stringify(task?.tags ?? []);
   const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
-    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0;
+    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged;
   const canExport = Boolean(task) && !dirty;
   const taskId = task?.id;
   const savedColumn = task?.columnId;
@@ -103,17 +111,27 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
     setPendingFiles([...pendingFiles, ...files.map((file) => ({ id: crypto.randomUUID(), file }))]);
   }
 
+  function addTag() {
+    if (busy || nextTags.length > maxTaskTags) return;
+    setTags(nextTags);
+    setTagInput('');
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !title.trim() || (task && !dirty)) return;
     setSaving(true);
     try {
       await runAction(async () => {
-        const saved = await saveTask(task?.id, { title, description, columnId }, pendingFiles.map(({ file }) => file));
+        const saved = await saveTask(task?.id, {
+          title, description, columnId, tags: tagsChanged ? nextTags : undefined,
+        }, pendingFiles.map(({ file }) => file));
         setTask(saved);
         setTitle(saved.title);
         setDescription(saved.description);
         setColumnId(saved.columnId);
+        setTags(saved.tags);
+        setTagInput('');
         setPendingFiles([]);
         setNotice('Задача сохранена.');
         onChange();
@@ -201,6 +219,34 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
               {columns.map((column) => <option key={column.id} value={column.id}>{column.name}</option>)}
             </select>
           </label>
+          <div className="task-tag-field">
+            <label htmlFor={tagInputId}>Теги</label>
+            {tags.length > 0 && <div className="task-tags">
+              {tags.map((tag) => (
+                <span className="task-tag" key={tag} title={tag}>
+                  <span>{tag}</span>
+                  <button type="button" className="icon-button" disabled={busy} aria-label={`Убрать тег «${tag}»`}
+                    onClick={() => setTags((current) => current.filter((value) => value !== tag))}><X size={13} /></button>
+                </span>
+              ))}
+            </div>}
+            <div className="task-tag-input">
+              <input id={tagInputId} list={tagListId} placeholder="Добавить тег" maxLength={maxTaskTagLength}
+                value={tagInput} disabled={busy || tags.length >= maxTaskTags}
+                onChange={(event) => setTagInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && tagInput.trim() && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    addTag();
+                  }
+                }} />
+              <datalist id={tagListId}>
+                {suggestedTags.map((tag) => <option key={tag} value={tag} />)}
+              </datalist>
+              <button type="button" className="button secondary" aria-label="Добавить тег" title="Добавить тег"
+                disabled={busy || tags.length >= maxTaskTags || nextTags.length === tags.length} onClick={addTag}><Plus size={16} /></button>
+            </div>
+          </div>
           <div className="description-header">
             <label htmlFor={descriptionId}>Описание</label>
             <div className="segmented" role="group" aria-label="Режим описания">

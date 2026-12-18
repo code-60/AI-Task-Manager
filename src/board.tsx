@@ -188,6 +188,11 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                       draggable={false}
                       onError={(event) => { event.currentTarget.hidden = true; }}
                     />}
+                    {!!item.tags?.length && (
+                      <span className="task-tags task-card-tags">
+                        {item.tags.map((tag) => <span className="task-tag" key={tag} title={tag}><span>{tag}</span></span>)}
+                      </span>
+                    )}
                     {(item.createdAt != null || item.updatedAt != null) && (
                       <span className="task-card-dates">
                         {item.createdAt != null && (

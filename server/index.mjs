@@ -11,6 +11,7 @@ import express from 'express';
 import multer from 'multer';
 import { getSchema } from '@tiptap/core';
 import { NoteAttachment, NoteText } from '../shared/note-schema.ts';
+import { maxTaskTagLength, maxTaskTags, normalizeTaskTags } from '../shared/task-tags.ts';
 import { automaticAgent, chooseCodeDirectory, createAgentWorker, projectCodeDirectory } from './agent-runner.mjs';
 import { sendZip, taskBundle } from './export.mjs';
 import { openStore, projectColors, RequestError } from './store.mjs';
@@ -172,13 +173,25 @@ function formDetails(request, message) {
   }
 }
 
+function readTaskTags(value) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.some((tag) => typeof tag !== 'string')) {
+    throw new RequestError(400, 'Укажите теги текстом.');
+  }
+  const tags = normalizeTaskTags(value);
+  if (tags.length > maxTaskTags || tags.some((tag) => tag.length > maxTaskTagLength)) {
+    throw new RequestError(400, `В карточке может быть до ${maxTaskTags} тегов длиной до ${maxTaskTagLength} символов.`);
+  }
+  return tags;
+}
+
 function taskFields(request) {
   const body = formDetails(request, 'Данные задачи повреждены.');
   const title = readText(body?.title, 'Название задачи', 180, true);
   const description = typeof body?.description === 'string' ? body.description : '';
   if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
   const columnId = body?.columnId === undefined ? undefined : readText(body.columnId, 'Колонка', 36, true);
-  return { title, description, columnId };
+  return { title, description, columnId, tags: readTaskTags(body?.tags) };
 }
 
 function withUploadedFiles(request, operation) {

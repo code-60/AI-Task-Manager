@@ -374,6 +374,21 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
 .task-card-content { display: grid; justify-items: start; gap: 8px; min-width: 0; }
 .task-card-content > span { max-width: 100%; }
 .task-thumbnail { object-fit: cover; border-radius: 6px; background: var(--line); }
+.task-tags { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+.task-card-tags { grid-column: 1 / -1; }
+.task-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f0e9df;
+  color: #584738;
+  font-size: 12px;
+  font-weight: 550;
+}
+.task-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-card-dates {
   display: flex;
   flex-wrap: wrap;
@@ -573,6 +588,11 @@ textarea { resize: vertical; }
 .task-dates dt { font-weight: 650; }
 .task-dates dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
 .move-field { display: grid; justify-self: start; min-width: 155px; }
+.task-tag-field { display: grid; gap: 6px; min-width: 0; }
+.task-tag-field .task-tag { padding-right: 3px; }
+.task-tag-field .icon-button { width: 20px; height: 20px; }
+.task-tag-input { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.task-tag-input .button { min-width: 38px; padding: 0; }
 .description-header, .attachment-title {
   display: flex;
   align-items: center;

@@ -49,7 +49,8 @@ export function openStore(filename) {
       position INTEGER NOT NULL,
       archivedAt INTEGER,
       createdAt INTEGER,
-      updatedAt INTEGER
+      updatedAt INTEGER,
+      tags TEXT NOT NULL DEFAULT '[]'
     );
 
     CREATE TABLE IF NOT EXISTS attachments (
@@ -150,6 +151,7 @@ export function openStore(filename) {
     }
     if (!taskColumns.has('createdAt')) db.exec('ALTER TABLE tasks ADD COLUMN createdAt INTEGER');
     if (!taskColumns.has('updatedAt')) db.exec('ALTER TABLE tasks ADD COLUMN updatedAt INTEGER');
+    if (!taskColumns.has('tags')) db.exec("ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
     if (!all('PRAGMA table_info(projects)').some(({ name }) => name === 'codeDirectory')) {
       db.exec('ALTER TABLE projects ADD COLUMN codeDirectory TEXT');
     }
@@ -239,10 +241,14 @@ export function openStore(filename) {
     return details;
   }
 
+  function withTaskTags({ tags, ...details }) {
+    return { ...details, tags: JSON.parse(tags) };
+  }
+
   function taskDetails(id) {
     const selected = task(id);
     const agentRun = get('SELECT id, provider, state, message, workspace FROM agent_runs WHERE taskId = ?', id) ?? null;
-    return { ...selected, attachments: attachments(id).map(publicAttachment), agentRun };
+    return { ...withTaskTags(selected), attachments: attachments(id).map(publicAttachment), agentRun };
   }
 
   function touchTask(id) {
@@ -500,13 +506,13 @@ export function openStore(filename) {
       const columns = all('SELECT * FROM columns WHERE projectId = ? ORDER BY position', id);
       for (const current of columns) {
         current.tasks = all(`
-          SELECT t.id, t.title, t.columnId, t.createdAt, t.updatedAt, j.state AS agentState,
+          SELECT t.id, t.title, t.columnId, t.createdAt, t.updatedAt, t.tags, j.state AS agentState,
             (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount,
             (SELECT a.id FROM attachments a WHERE a.taskId = t.id AND a.mime LIKE 'image/%'
               ORDER BY a.rowid LIMIT 1) AS photoId
           FROM tasks t LEFT JOIN agent_runs j ON j.taskId = t.id
           WHERE t.columnId = ? AND t.archivedAt IS NULL ORDER BY t.position
-        `, current.id);
+        `, current.id).map(withTaskTags);
       }
       return { project: selected, columns };
     },
@@ -549,26 +555,28 @@ export function openStore(filename) {
 
     taskDetails,
 
-    createTask(columnId, { title, description }, files) {
+    createTask(columnId, { title, description, tags = [] }, files) {
       return transaction(() => {
         const destination = column(columnId);
         const id = randomUUID();
         const now = Date.now();
-        run('INSERT INTO tasks (id, columnId, title, description, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          id, columnId, title, description, nextTaskPosition(columnId), now, now);
+        run('INSERT INTO tasks (id, columnId, title, description, position, createdAt, updatedAt, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          id, columnId, title, description, nextTaskPosition(columnId), now, now, JSON.stringify(tags));
         insertAttachments(id, files);
         if (isTodoColumn(destination)) enqueueAgentRun(id, destination.projectId, now);
         return taskDetails(id);
       });
     },
 
-    editTask(id, { title, description, columnId }, files) {
+    editTask(id, { title, description, columnId, tags }, files) {
       return transaction(() => {
         const current = activeTask(id);
-        if (columnId && columnId !== current.columnId) move(current, columnId, null);
-        run('UPDATE tasks SET title = ?, description = ? WHERE id = ?', title, description, id);
+        const nextTags = tags === undefined ? current.tags : JSON.stringify(tags);
+        const moved = Boolean(columnId && columnId !== current.columnId);
+        if (moved) move(current, columnId, null);
+        run('UPDATE tasks SET title = ?, description = ?, tags = ? WHERE id = ?', title, description, nextTags, id);
         insertAttachments(id, files);
-        if (title !== current.title || description !== current.description || (columnId && columnId !== current.columnId) || files.length) {
+        if (title !== current.title || description !== current.description || nextTags !== current.tags || moved || files.length) {
           touchTask(id);
         }
         return taskDetails(id);
@@ -713,11 +721,11 @@ export function openStore(filename) {
     mcpTasks(projectId) {
       mcpProject(projectId);
       return all(`
-        SELECT t.id, t.title, t.createdAt, t.updatedAt, c.name AS column, j.state AS agentState,
+        SELECT t.id, t.title, t.createdAt, t.updatedAt, t.tags, c.name AS column, j.state AS agentState,
           (c.name = 'К выполнению' AND c.isPlanning = 0 AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
         FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
         WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
-      `, projectId).map(({ available, ...task }) => ({ ...task, available: Boolean(available) }));
+      `, projectId).map(({ available, ...task }) => ({ ...withTaskTags(task), available: Boolean(available) }));
     },
 
     mcpContext,

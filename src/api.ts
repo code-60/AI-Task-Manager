@@ -61,6 +61,7 @@ export interface Attachment {
 export interface TaskSummary {
   id: string;
   title: string;
+  tags: string[];
   columnId: string;
   createdAt: number | null;
   updatedAt: number | null;
@@ -132,7 +133,7 @@ export async function save<T>(path: string, method: 'POST' | 'PATCH', value: obj
 
 export async function saveTask(
   taskId: string | undefined,
-  fields: Pick<Task, 'title' | 'description' | 'columnId'>,
+  fields: Pick<Task, 'title' | 'description' | 'columnId'> & { tags?: string[] },
   files: File[],
 ): Promise<Task> {
   const path = taskId ? `/tasks/${taskId}` : `/columns/${fields.columnId}/tasks`;

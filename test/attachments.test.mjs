@@ -120,11 +120,12 @@ test('saves task fields and new attachments together', { timeout: 10_000 }, asyn
 
   const created = await fetch(createUrl, {
     method: 'POST',
-    body: draft({ title: 'Task', description: 'Original text' }, 'первый.png'),
+    body: draft({ title: 'Task', description: 'Original text', tags: [' Дизайн  интерфейса ', 'дизайн интерфейса', 'Срочно'] }, 'первый.png'),
   });
   assert.equal(created.status, 201);
   const task = await created.json();
   assert.equal(task.description, 'Original text');
+  assert.deepEqual(task.tags, ['Дизайн интерфейса', 'Срочно']);
   assert.equal(task.attachments[0].filename, 'первый.png');
 
   const taskUrl = base + '/tasks/' + task.id;
@@ -147,9 +148,30 @@ test('saves task fields and new attachments together', { timeout: 10_000 }, asyn
   assert.equal(updated.title, 'Edited task');
   assert.equal(updated.description, 'Edited text');
   assert.equal(updated.columnId, next.id);
+  assert.deepEqual(updated.tags, task.tags);
   assert.equal(updated.createdAt, task.createdAt);
   assert.ok(updated.updatedAt > task.updatedAt);
   assert.deepEqual(updated.attachments.map((attachment) => attachment.filename), ['первый.png', 'второй.png']);
+  const movedBoard = await (await fetch(base + '/projects/' + project.id)).json();
+  assert.deepEqual(movedBoard.columns.find(({ id }) => id === next.id).tasks[0].tags, task.tags);
+  const invalidTags = await fetch(taskUrl, {
+    method: 'PATCH',
+    body: draft({ title: updated.title, description: updated.description, tags: [null] }, 'не сохранится.png'),
+  });
+  assert.equal(invalidTags.status, 400);
+  assert.equal((await readdir(join(dataDirectory, 'attachments'))).length, 2);
+
+  const cleared = await fetch(taskUrl, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: updated.title, description: updated.description, tags: [] }),
+  });
+  assert.equal(cleared.status, 200);
+  const untagged = await cleared.json();
+  assert.deepEqual(untagged.tags, []);
+  assert.ok(untagged.updatedAt > updated.updatedAt);
+  assert.deepEqual(untagged.attachments, updated.attachments);
+  const changedBoard = await (await fetch(base + '/projects/' + project.id)).json();
+  assert.deepEqual(changedBoard.columns.find(({ id }) => id === next.id).tasks[0].tags, []);
 });
 
 test('archives a task and restores it with its original attachment', { timeout: 10_000 }, async (context) => {
@@ -440,6 +462,7 @@ test('adds planning first on existing boards while keeping cards and executor se
     assert.equal(deferredTodo.id, 'deferred-todo');
     assert.equal(store.taskDetails('legacy').createdAt, null);
     assert.equal(store.taskDetails('legacy').updatedAt, null);
+    assert.deepEqual(store.taskDetails('legacy').tags, []);
     const edited = store.editTask('legacy', { title: 'Updated card', description: '' }, []);
     assert.equal(edited.createdAt, null);
     assert.ok(edited.updatedAt > 0);
@@ -487,7 +510,7 @@ test('serves and reserves project cards through MCP with notes and original file
   const [planning, todo, working, review] = columns;
   const planned = await create('/columns/' + planning.id + '/tasks', { title: 'Still a draft' });
   const response = await fetch(base + '/columns/' + todo.id + '/tasks', {
-    method: 'POST', body: draft({ title: 'Inspect the image', description: 'Use the notes' }, 'card.png'),
+    method: 'POST', body: draft({ title: 'Inspect the image', description: 'Use the notes', tags: ['Фото'] }, 'card.png'),
   });
   assert.equal(response.status, 201);
   const task = await response.json();
@@ -530,6 +553,7 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.deepEqual(payload(await call('list_projects', {})).projects.map(({ id }) => id), [project.id]);
   assert.ok((await call('list_tasks', { projectId: privateProject.id })).isError);
   const listed = payload(await call('list_tasks', { projectId: project.id })).tasks;
+  assert.deepEqual(listed.find(({ id }) => id === task.id).tags, ['Фото']);
   assert.equal(listed.find(({ id }) => id === planned.id).available, false);
   assert.equal(listed.find(({ id }) => id === task.id).available, true);
   assert.ok((await call('claim_task', { projectId: project.id, taskId: planned.id })).isError);
