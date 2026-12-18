@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
-import { Archive, ArchiveRestore, CalendarDays, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
-import { agentStates, errorMessage, get, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
+import { Archive, ArchiveRestore, ArrowUpRight, CalendarDays, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
+import { agentStates, errorMessage, get, openProjectDesign, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor, TaskTimestamp } from './task';
@@ -17,6 +17,7 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
   const [error, setError] = useState('');
   const [taskEditor, setTaskEditor] = useState<{ columnId: string; task?: Task }>();
   const [projectEditor, setProjectEditor] = useState(false);
+  const [openingDesign, setOpeningDesign] = useState(false);
   const [columnEditor, setColumnEditor] = useState<Column | 'new'>();
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [dragging, setDragging] = useState<string>();
@@ -64,6 +65,18 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       setBoard(await get<Board>(`/projects/${id}`));
     } catch (reason) {
       setError(errorMessage(reason));
+    }
+  }
+
+  async function openDesign() {
+    setOpeningDesign(true);
+    setError('');
+    try {
+      await openProjectDesign(id);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setOpeningDesign(false);
     }
   }
 
@@ -135,6 +148,12 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       <nav className="project-tabs" aria-label="Разделы проекта">
         <a href={`/projects/${id}`} aria-current={tab === 'tasks' ? 'page' : undefined} onClick={(event) => switchTab(event, 'tasks')}>Tasks</a>
         <a href={`/projects/${id}?tab=notes`} aria-current={tab === 'notes' ? 'page' : undefined} onClick={(event) => switchTab(event, 'notes')}>Notes</a>
+        {board.project.designFile && (
+          <button className="open-design" title={`OpenPencil · ${board.project.designFile}`}
+            disabled={openingDesign} onClick={() => { void openDesign(); }}>
+            {openingDesign ? 'Открываю…' : 'Открыть макет'} <ArrowUpRight size={16} aria-hidden="true" />
+          </button>
+        )}
       </nav>
       <ErrorMessage text={error} />
       {tab === 'tasks' ? <div className="board-scroll">
@@ -223,7 +242,7 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
         <ProjectEditor
           project={board.project}
           onClose={() => setProjectEditor(false)}
-          onSaved={() => { setProjectEditor(false); void refresh(); }}
+          onSaved={() => { setProjectEditor(false); setError(''); void refresh(); }}
           onDeleted={onProjectDeleted}
         />
       )}

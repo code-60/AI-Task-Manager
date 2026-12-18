@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { agentNames, chooseCodeDirectory, colors, errorMessage, removeProject, save, type AgentProvider, type Project, type ProjectFields } from './api';
+import { X } from 'lucide-react';
+import { agentNames, chooseCodeDirectory, chooseDesignFile, colors, errorMessage, removeProject, save, type AgentProvider, type Project, type ProjectFields } from './api';
 import { ErrorMessage, Modal } from './shared';
 
 export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
@@ -14,16 +15,22 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [provider, setProvider] = useState<AgentProvider | ''>(project?.agent?.provider ?? '');
   const [codeDirectory, setCodeDirectory] = useState(project?.codeDirectory ?? '');
-  const [picking, setPicking] = useState(false);
+  const [editingDesignPath, setEditingDesignPath] = useState(false);
+  const [picking, setPicking] = useState<'folder' | 'design' | null>(null);
+  const locked = busy || picking !== null;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || picking) return;
+    if (locked) return;
     setBusy(true);
     setError('');
     try {
       const agent = provider ? { provider } : null;
-      const fields = { ...draft, agent, codeDirectory: codeDirectory.trim() || null };
+      const designFile = draft.designFile?.trim() || null;
+      const fields = {
+        ...draft, agent, codeDirectory: codeDirectory.trim() || null,
+        designFile: designFile === project?.designFile ? undefined : designFile,
+      };
       const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', fields);
       onSaved(result);
     } catch (reason) {
@@ -33,17 +40,22 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     }
   }
 
-  async function pickFolder() {
-    if (busy || picking) return;
-    setPicking(true);
+  async function pickPath(kind: 'folder' | 'design') {
+    if (locked) return;
+    setPicking(kind);
     setError('');
     try {
-      const directory = await chooseCodeDirectory();
-      if (directory) setCodeDirectory(directory);
+      if (kind === 'design') {
+        const designFile = await chooseDesignFile();
+        if (designFile) setDraft((current) => ({ ...current, designFile }));
+      } else {
+        const directory = await chooseCodeDirectory();
+        if (directory) setCodeDirectory(directory);
+      }
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
-      setPicking(false);
+      setPicking(null);
     }
   }
 
@@ -84,7 +96,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   }
 
   return (
-    <Modal title={project ? 'Настройки проекта' : 'Новый проект'} onClose={() => { if (!busy && !picking) onClose(); }}>
+    <Modal title={project ? 'Настройки проекта' : 'Новый проект'} onClose={() => { if (!locked) onClose(); }}>
       <form className="editor-form" onSubmit={submit}>
         <label>Название<input autoFocus required value={draft.name} maxLength={100} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
         <label>Описание<textarea value={draft.description} maxLength={500} rows={3} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
@@ -99,14 +111,34 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             ))}
           </div>
         </fieldset>
-        <div className="agent-settings">
-          <label>Папка проекта<input required={Boolean(provider)} value={codeDirectory} placeholder="/Users/…/Projects/…"
-            disabled={busy || picking} onChange={(event) => setCodeDirectory(event.target.value)} /></label>
-          <button type="button" className="button secondary" disabled={busy || picking} onClick={() => { void pickFolder(); }}>
-            {picking ? 'Выбор папки…' : 'Выбрать папку'}
+        <div className="project-path">
+          <label htmlFor="design-file">Макет OpenPencil</label>
+          <div className="design-file">
+            <input id="design-file" placeholder="/Users/…/Макет.fig" disabled={locked}
+              value={(editingDesignPath ? draft.designFile : draft.designFile?.split('/').pop()) ?? ''}
+              title={draft.designFile ?? undefined}
+              onFocus={() => setEditingDesignPath(true)} onBlur={() => setEditingDesignPath(false)}
+              onChange={(event) => setDraft({ ...draft, designFile: event.target.value })} />
+            {draft.designFile && (
+              <button type="button" className="icon-button" aria-label="Отвязать макет" title="Отвязать макет" disabled={locked}
+                onClick={() => setDraft({ ...draft, designFile: null })}><X size={16} /></button>
+            )}
+          </div>
+          <button type="button" className="button secondary" disabled={locked} onClick={() => { void pickPath('design'); }}>
+            {picking === 'design' ? 'Выбор файла…' : 'Выбрать файл'}
           </button>
+        </div>
+        <div className="agent-settings">
+          <div className="project-path">
+            <label htmlFor="code-directory">Папка проекта</label>
+            <input id="code-directory" required={Boolean(provider)} value={codeDirectory} placeholder="/Users/…/Projects/…"
+              disabled={locked} onChange={(event) => setCodeDirectory(event.target.value)} />
+            <button type="button" className="button secondary" disabled={locked} onClick={() => { void pickPath('folder'); }}>
+              {picking === 'folder' ? 'Выбор папки…' : 'Выбрать папку'}
+            </button>
+          </div>
           <p>Сохранённая папка связывает доску с проектом в Codex и Claude Code через MCP.</p>
-          <label>Автозапуск<select value={provider} disabled={busy || picking}
+          <label>Автозапуск<select value={provider} disabled={locked}
             onChange={(event) => setProvider(event.target.value as AgentProvider | '')}>
             <option value="">Выключен</option>
             <option value="codex">{agentNames.codex}</option>
@@ -117,13 +149,13 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
         <ErrorMessage text={error} />
         <div className="form-actions project-editor-actions">
           {project && onDeleted && (
-            <button type="button" className="button quiet delete-action" disabled={busy || picking} onClick={() => {
+            <button type="button" className="button quiet delete-action" disabled={locked} onClick={() => {
               setError('');
               setConfirmDelete(true);
             }}>Удалить проект</button>
           )}
-          <button type="button" className="button secondary" onClick={onClose} disabled={busy || picking}>Отмена</button>
-          <button className="button primary" disabled={busy || picking || !draft.name.trim() || Boolean(provider && !codeDirectory.trim())}>{project ? 'Сохранить' : 'Создать проект'}</button>
+          <button type="button" className="button secondary" onClick={onClose} disabled={locked}>Отмена</button>
+          <button className="button primary" disabled={locked || !draft.name.trim() || Boolean(provider && !codeDirectory.trim())}>{project ? 'Сохранить' : 'Создать проект'}</button>
         </div>
       </form>
     </Modal>

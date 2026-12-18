@@ -152,9 +152,9 @@ export function openStore(filename) {
     if (!taskColumns.has('createdAt')) db.exec('ALTER TABLE tasks ADD COLUMN createdAt INTEGER');
     if (!taskColumns.has('updatedAt')) db.exec('ALTER TABLE tasks ADD COLUMN updatedAt INTEGER');
     if (!taskColumns.has('tags')) db.exec("ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
-    if (!all('PRAGMA table_info(projects)').some(({ name }) => name === 'codeDirectory')) {
-      db.exec('ALTER TABLE projects ADD COLUMN codeDirectory TEXT');
-    }
+    const projectColumns = new Set(all('PRAGMA table_info(projects)').map(({ name }) => name));
+    if (!projectColumns.has('codeDirectory')) db.exec('ALTER TABLE projects ADD COLUMN codeDirectory TEXT');
+    if (!projectColumns.has('designFile')) db.exec('ALTER TABLE projects ADD COLUMN designFile TEXT');
     if (all('PRAGMA table_info(project_agents)').some(({ name }) => name === 'codeDirectory')) {
       db.exec(`
         UPDATE projects SET codeDirectory = (SELECT codeDirectory FROM project_agents WHERE projectId = projects.id)
@@ -376,6 +376,7 @@ export function openStore(filename) {
 
   return {
     close: () => db.close(),
+    project,
     projects: () => all(`
       SELECT p.*, count(t.id) AS total, coalesce(sum(CASE WHEN t.id IS NOT NULL THEN c.done ELSE 0 END), 0) AS completed
         FROM projects p
@@ -384,10 +385,11 @@ export function openStore(filename) {
         GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
     `),
 
-    createProject({ name, description, color, codeDirectory, agent }) {
+    createProject({ name, description, color, designFile = null, codeDirectory, agent }) {
       return transaction(() => {
         const id = randomUUID();
-        run('INSERT INTO projects (id, name, description, color, createdAt) VALUES (?, ?, ?, ?, ?)', id, name, description, color, Date.now());
+        run('INSERT INTO projects (id, name, description, color, createdAt, designFile) VALUES (?, ?, ?, ?, ?, ?)',
+          id, name, description, color, Date.now(), designFile);
         insertPlanningColumn(id);
         const insertColumn = db.prepare('INSERT INTO columns (id, projectId, name, position, done) VALUES (?, ?, ?, ?, ?)');
         for (const [position, [columnName, done]] of defaultColumns.entries()) {
@@ -398,10 +400,11 @@ export function openStore(filename) {
       });
     },
 
-    editProject(id, { name, description, color, codeDirectory, agent }) {
+    editProject(id, { name, description, color, designFile, codeDirectory, agent }) {
       return transaction(() => {
-        project(id);
-        run('UPDATE projects SET name = ?, description = ?, color = ? WHERE id = ?', name, description, color, id);
+        const previous = project(id);
+        run('UPDATE projects SET name = ?, description = ?, color = ?, designFile = ? WHERE id = ?',
+          name, description, color, designFile === undefined ? previous.designFile : designFile, id);
         updateProjectSettings(id, codeDirectory, agent);
         return projectDetails(id);
       });

@@ -15,6 +15,7 @@ export interface ProjectFields {
   description: string;
   color: ProjectColor;
   codeDirectory?: string | null;
+  designFile?: string | null;
   agent?: ProjectAgent | null;
 }
 
@@ -157,6 +158,15 @@ export async function removeProject(id: string) {
 export async function chooseCodeDirectory(): Promise<string | null> {
   const result = await save<{ codeDirectory: string | null }>('/project-agent/folder', 'POST', {});
   return result.codeDirectory;
+}
+
+export async function chooseDesignFile(): Promise<string | null> {
+  const result = await save<{ designFile: string | null }>('/project-design/file', 'POST', {});
+  return result.designFile;
+}
+
+export async function openProjectDesign(id: string) {
+  await request(`/projects/${id}/design/open`, { method: 'POST' });
 }
 
 export function stopTaskAgent(id: string) {

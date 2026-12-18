@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -424,6 +424,41 @@ if (args.includes('exec')) {
   }
 });
 
+test('links a local OpenPencil file independently of the project folder and preserves the original', async (context) => {
+  const { base, project, dataDirectory } = await startServer(context);
+  const url = base + '/projects/' + project.id;
+  const directory = await realpath(dirname(dataDirectory));
+  const file = join(directory, 'Мой макет.fig');
+  await writeFile(file, 'design');
+  const edit = (fields) => fetch(url, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: project.name, ...fields }),
+  });
+  const openDesign = () => fetch(url + '/design/open', { method: 'POST' });
+  assert.equal(project.designFile, null);
+  assert.equal((await openDesign()).status, 400);
+  const folder = join(directory, 'folder.fig');
+  await mkdir(folder);
+  for (const designFile of ['relative.fig', folder, join(directory, 'missing.fig'), join(dataDirectory, 'tasks.sqlite')]) {
+    assert.equal((await edit({ designFile })).status, 400);
+  }
+  const linked = await (await edit({ designFile: file })).json();
+  assert.equal(linked.designFile, file);
+  assert.equal(linked.codeDirectory, null);
+  assert.equal(linked.agent, null);
+  assert.equal((await (await fetch(url)).json()).project.designFile, file);
+  await rm(file);
+  assert.equal((await openDesign()).status, 400);
+  assert.equal((await (await edit({})).json()).designFile, file);
+  await writeFile(file, 'design');
+  assert.equal((await (await edit({ designFile: null })).json()).designFile, null);
+  assert.equal((await openDesign()).status, 400);
+  assert.equal(await readFile(file, 'utf8'), 'design');
+  await edit({ designFile: file });
+  assert.equal((await fetch(url, { method: 'DELETE' })).status, 204);
+  assert.equal(await readFile(file, 'utf8'), 'design');
+});
+
 test('adds planning first on existing boards while keeping cards and executor settings', async (context) => {
   const directory = await mkdtemp(join(tmpdir(), 'ai-task-migration-'));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -450,6 +485,7 @@ test('adds planning first on existing boards while keeping cards and executor se
   try {
     assert.deepEqual({ ...store.board('project').project.agent }, { provider: 'codex', codeDirectory: directory });
     assert.equal(store.board('project').project.codeDirectory, directory);
+    assert.equal(store.board('project').project.designFile, null);
     const [planning, todo, custom] = store.board('project').columns;
     assert.equal(planning.name, 'Планирование');
     assert.equal(planning.position, 0);
@@ -528,7 +564,10 @@ test('serves and reserves project cards through MCP with notes and original file
   const soundBytes = Buffer.from('sample original bytes');
   note.append('files', new Blob([soundBytes], { type: 'audio/wav' }), 'note-audio.wav');
   assert.equal((await fetch(base + '/projects/' + project.id + '/notes', { method: 'POST', body: note })).status, 201);
-  const privateProject = await create('/projects', { name: 'Unlinked' });
+  const designFile = join(source, 'Design.fig');
+  await writeFile(designFile, 'design');
+  const privateProject = await create('/projects', { name: 'Design only', designFile });
+  assert.equal(privateProject.designFile, await realpath(designFile));
 
   async function connect() {
     const client = new Client({ name: 'test', version: '1.0.0' });

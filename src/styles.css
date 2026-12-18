@@ -247,7 +247,7 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
   border-bottom: 1px solid var(--line);
   margin-bottom: 18px;
 }
-.project-tabs a {
+.project-tabs a, .open-design {
   padding: 9px 2px 11px;
   border-bottom: 2px solid transparent;
   color: var(--muted);
@@ -255,7 +255,15 @@ progress::-moz-progress-bar { background: var(--tint-ink); border-radius: 10px; 
   font-weight: 630;
   text-decoration: none;
 }
-.project-tabs a:hover, .project-tabs a[aria-current="page"] { color: var(--accent); }
+.open-design {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+}
+.project-tabs a:hover, .project-tabs a[aria-current="page"], .open-design:hover { color: var(--accent); }
 .project-tabs a[aria-current="page"] { border-bottom-color: var(--accent); }
 .notes-actions { display: flex; justify-content: flex-end; margin-bottom: 15px; }
 .notes-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr)); gap: 13px; }
@@ -481,6 +489,18 @@ textarea { resize: vertical; }
 .swatch input:focus-visible + span { outline: 2px solid var(--outline); outline-offset: 2px; }
 .form-actions { justify-content: flex-end; }
 .project-editor-actions { flex-wrap: wrap; }
+.project-path {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) 142px;
+  gap: 5px 8px;
+}
+.project-path label { grid-column: 1 / -1; }
+.project-path .button { font-size: 13px; }
+.project-path input { min-width: 0; height: 41px; font-size: 13px; }
+.design-file { position: relative; }
+.design-file input:not(:placeholder-shown) { padding-right: 36px; }
+.design-file .icon-button { position: absolute; right: 4px; top: 4px; }
 .delete-action { margin-right: auto; color: #923229; }
 .delete-action:hover:not(:disabled) { color: #7c271f; background: #fae9e5; }
 .project-delete-confirmation p { overflow-wrap: anywhere; line-height: 1.5; }

@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import express from 'express';
@@ -82,6 +82,20 @@ function readText(value, label, length, required = false) {
   return text;
 }
 
+async function projectDesignFile(value) {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'string' || !isAbsolute(value) || extname(value).toLowerCase() !== '.fig') {
+    throw new RequestError(400, 'Укажите полный путь к файлу OpenPencil (.fig).');
+  }
+  try {
+    const path = await realpath(value);
+    if (extname(path).toLowerCase() === '.fig' && (await stat(path)).isFile()) return path;
+  } catch {
+    // The file may have been moved or become unavailable since it was selected.
+  }
+  throw new RequestError(400, 'Макет недоступен. Выберите файл .fig заново в настройках проекта.');
+}
+
 async function projectFields(body) {
   const name = readText(body?.name, 'Название проекта', 100, true);
   const description = readText(body?.description, 'Описание проекта', 500);
@@ -89,7 +103,8 @@ async function projectFields(body) {
   if (!projectColors.includes(color)) throw new RequestError(400, 'Выберите цвет проекта.');
   const agent = automaticAgent(body?.agent);
   const path = body?.codeDirectory === undefined ? body?.agent?.codeDirectory : body.codeDirectory;
-  return { name, description, color, agent, codeDirectory: await projectCodeDirectory(path, dataPath) };
+  const designFile = await projectDesignFile(body?.designFile);
+  return { name, description, color, designFile, agent, codeDirectory: await projectCodeDirectory(path, dataPath) };
 }
 
 api.get('/projects', (_request, response) => response.json(store.projects()));
@@ -109,6 +124,27 @@ api.delete('/projects/:id', (request, response) => {
 });
 api.post('/project-agent/folder', async (_request, response) => {
   response.json({ codeDirectory: await chooseCodeDirectory() });
+});
+api.post('/project-design/file', async (_request, response) => {
+  try {
+    const { stdout } = await exec('/usr/bin/osascript', [
+      '-e', 'POSIX path of (choose file with prompt "Выберите макет OpenPencil" of type {"fig"})',
+    ], { timeout: 120_000 });
+    response.json({ designFile: stdout.trim() });
+  } catch (error) {
+    if (String(error.stderr).includes('(-128)')) return response.json({ designFile: null });
+    throw new RequestError(503, 'Окно выбора файла недоступно. Вставьте полный путь из Finder.');
+  }
+});
+api.post('/projects/:id/design/open', async (request, response) => {
+  const file = await projectDesignFile(store.project(request.params.id).designFile);
+  if (!file) throw new RequestError(400, 'Выберите макет OpenPencil в настройках проекта.');
+  try {
+    await exec('/usr/bin/open', ['-b', 'net.dannote.open-pencil', file], { timeout: 15_000 });
+    response.status(204).end();
+  } catch {
+    throw new RequestError(503, 'Не удалось открыть макет. Проверьте, что OpenPencil установлен на этом Mac.');
+  }
 });
 
 api.post('/projects/:id/columns', (request, response) => {
