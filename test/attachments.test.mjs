@@ -531,6 +531,74 @@ test('adds planning first on existing boards while keeping cards and executor se
   }
 });
 
+async function connectMcp(context, dataDirectory) {
+  const client = new Client({ name: 'test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['server/mcp.mjs'],
+    env: { ...process.env, AI_TASK_DATA_DIR: dataDirectory },
+    stderr: 'inherit',
+  });
+  context.after(() => client.close());
+  await client.connect(transport);
+  return client;
+}
+
+test('MCP installation marks only the specified release and unlocks its waiting tasks', { timeout: 10_000 }, async (context) => {
+  const {base,create,dataDirectory} = await startServer(context);
+  const codeDirectory = join(dirname(dataDirectory),'code');
+  await mkdir(codeDirectory);
+  const {id:projectId} = await create('/projects',{name:'Delivery',codeDirectory});
+  const other = await create('/projects',{name:'Other',codeDirectory});
+  const {columns:[planning,todo]} = await (await fetch(base+'/projects/'+projectId)).json();
+  const release = await create('/columns/'+planning.id+'/tasks',{
+    title:'Release v3',review:{kind:'release',buildVersion:'3',where:'Test Mac',rollback:'Restore v2'},
+  });
+  const waiting = await create('/columns/'+todo.id+'/tasks',{
+    title:'Verify v3',state:'waiting',wait:{type:'release',target:release.number},
+  });
+  const client = await connectMcp(context,dataDirectory);
+  const call = (name,args) => client.callTool({name,arguments:{projectId,...args}});
+  const read = async (taskId) => JSON.parse((await call('get_card',{taskId})).content[0].text).task;
+  const claim = () => call('claim_task',{taskId:waiting.number,session:'Blue'});
+  const mark = (patch) => call('mark_release_installed',{
+    taskId:release.number,author:'Blue',version:release.version,...patch,
+  });
+
+  assert.equal((await read(waiting.id)).ready,false);
+  assert.ok((await claim()).isError);
+  for (const patch of [{author:' '},{version:undefined},{projectId:other.id},{taskId:waiting.id,version:waiting.version}]) {
+    assert.ok((await mark(patch)).isError);
+  }
+  const stale = await mark({version:release.version+1});
+  assert.ok(stale.isError);
+  assert.equal(JSON.parse(stale.content[0].text).status,409);
+  assert.equal((await read(release.id)).review.installed,false);
+
+  const result = await mark();
+  assert.ok(!result.isError,result.content[0].text);
+  assert.deepEqual(JSON.parse(result.content[0].text),{
+    task:{number:release.number,state:release.state,version:release.version+1},
+  });
+  const installed = await read(release.id);
+  assert.equal(installed.review.installed,true);
+  assert.ok(installed.review.installedAt);
+  assert.equal(installed.columnId,planning.id);
+  const record = installed.review.installations[0];
+  assert.equal(record.author,'Blue');
+  assert.equal(record.buildVersion,'3');
+  assert.equal(record.where,'Test Mac');
+  assert.equal(record.rollback,'Restore v2');
+  assert.equal(record.hashes,undefined);
+  assert.ok((await mark({version:installed.version})).isError);
+  assert.equal((await read(release.id)).review.installations.length,1);
+  const opened = await read(waiting.id);
+  assert.equal(opened.ready,true);
+  assert.equal(opened.version,waiting.version);
+  assert.equal(opened.state,'waiting');
+  assert.ok(!(await claim()).isError);
+});
+
 test('serves and reserves project cards through MCP with notes and original files', { timeout: 20_000 }, async (context) => {
   const { base, create, project, columns, dataDirectory } = await startServer(context);
   const source = join(dirname(dataDirectory), 'code');
@@ -569,18 +637,7 @@ test('serves and reserves project cards through MCP with notes and original file
   const privateProject = await create('/projects', { name: 'Design only', designFile });
   assert.equal(privateProject.designFile, await realpath(designFile));
 
-  async function connect() {
-    const client = new Client({ name: 'test', version: '1.0.0' });
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['server/mcp.mjs'],
-      env: { ...process.env, AI_TASK_DATA_DIR: dataDirectory },
-      stderr: 'inherit',
-    });
-    context.after(() => client.close());
-    await client.connect(transport);
-    return client;
-  }
+  const connect = () => connectMcp(context,dataDirectory);
   const [client, rival] = await Promise.all([connect(), connect()]);
   const tools = (await client.listTools()).tools.map((tool) => tool.name);
   for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','recover_claim','submit_task','read_attachment',

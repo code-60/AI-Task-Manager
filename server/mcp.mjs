@@ -17,7 +17,7 @@ const database = join(dataDirectory, 'tasks.sqlite');
 await access(database);
 const store = openStore(database);
 
-const server = new McpServer({ name: 'ai-task-manager', version: '2.2.0' }, {
+const server = new McpServer({ name: 'ai-task-manager', version: '2.3.0' }, {
   instructions: 'This Mac’s task boards. Use list_projects to match the project name or current working folder. ' +
     'Use claim_task only when asked to start work, then use its claimId to submit the report or release the task. ' +
     'Use a stable session name and recover_claim if you lose your claimId. Never post claim IDs in activity or notes. ' +
@@ -272,6 +272,14 @@ server.registerTool('review_task', {
     version:versionSchema.unwrap().describe('Current card version from get_card'),
   },
 }, (args) => taskMutation(() => store.reviewAction(scopedTask(args),args,true)));
+
+server.registerTool('mark_release_installed', {
+  description:'Record an already confirmed installation of a release card. This may unblock waiting tasks. Does not install software. Check the build and current version with get_card first.',
+  inputSchema:{
+    ...taskScope, author:session.unwrap().describe('Your session name for the installation history'),
+    version:versionSchema.unwrap().describe('Current card version from get_card, not the build version'),
+  },
+}, (args) => taskMutation(() => store.reviewAction(scopedTask(args),{...args,action:'install'},true)));
 
 server.registerTool('mark_entry', {
   description: 'Mark a feed entry obsolete or current without deleting it.',

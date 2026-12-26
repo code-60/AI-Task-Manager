@@ -210,7 +210,7 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     if (current.archivedAt != null) throw new RequestError(409, 'Сначала восстановите задачу из архива.');
     const projectId = column(current.columnId).projectId;
     const action = body?.action;
-    if (viaMcp && !['ask','chatAnswer','accept','return'].includes(action)) throw new RequestError(403, 'Действие недоступно через MCP.');
+    if (viaMcp && !['ask','chatAnswer','accept','return','install'].includes(action)) throw new RequestError(403, 'Действие недоступно через MCP.');
     if (typeof action !== 'string' || !Object.hasOwn(actions, action)) throw new RequestError(400, 'Выберите действие.');
     checkVersion(id, body.version);
     const fields = parse(actions[action], body);

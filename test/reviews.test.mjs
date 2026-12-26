@@ -126,7 +126,7 @@ test('decisions require a reviewer, a reason and a precise target, with permanen
   assert.throws(() => store.reviewAction(id, { ...accept, author: 'Other' }), { status: 403 });
   assert.throws(() => store.reviewAction(id, { ...accept, action: 'return', reason: ' ' }), { status: 400 });
   assert.throws(() => store.reviewAction(id, { ...accept, author: 'Other' }, true), { status: 403 });
-  assert.throws(() => store.reviewAction(id, { action: 'install', author: 'QA' }, true), { status: 403 });
+  assert.throws(() => store.reviewAction(id, { action: 'install', author: 'QA', version: store.taskDetails(id).version }, true), /только для выпуска/);
   const accepted = store.reviewAction(id, accept, true);
   assert.equal(accepted.review.decisions[0].commit, commit);
   assert.equal(accepted.review.decisions[0].supersededAt, null);
@@ -159,6 +159,25 @@ test('only marking a release installed resolves its dependencies and keeps rollb
   assert.deepEqual(previous.tasks, [part.number]);
   assert.ok(previous.supersededAt);
   assert.equal(store.taskDetails(waiting.id).ready, false);
+});
+
+test('MCP installation respects file checks, archiving and manual removal of the mark', (context) => {
+  const {store,create,image,uploads} = fixture(context);
+  const file = image();
+  const release = create({kind:'release'},[file]);
+  const install = (version) => store.reviewAction(release.id,{action:'install',version,author:'Blue'},true);
+  const marked = install(release.version);
+  assert.deepEqual(marked.review.installations[0].hashes,[file.sha256]);
+  assert.throws(() => store.reviewAction(release.id,{action:'uninstall',author:'Blue',version:marked.version},true),{status:403});
+  const reverted = store.reviewAction(release.id,{action:'uninstall',version:marked.version});
+  assert.equal(reverted.review.installed,false);
+  assert.ok(reverted.review.installations[0].supersededAt);
+  store.setTaskArchived(release.id,true);
+  assert.throws(() => install(store.taskDetails(release.id).version),/архива/);
+  store.setTaskArchived(release.id,false);
+  writeFileSync(join(uploads,file.storedName),'x'.repeat(file.size));
+  assert.throws(() => install(store.taskDetails(release.id).version),/оригиналы вложений/);
+  assert.equal(store.taskDetails(release.id).review.installed,false);
 });
 
 test('failed checks create a planning bug with an independent restricted screenshot', (context) => {
