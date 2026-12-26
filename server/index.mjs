@@ -11,7 +11,6 @@ import express from 'express';
 import multer from 'multer';
 import { getSchema } from '@tiptap/core';
 import { NoteAttachment, NoteText } from '../shared/note-schema.ts';
-import { maxTaskTagLength, maxTaskTags, normalizeTaskTags } from '../shared/task-tags.ts';
 import { automaticAgent, chooseCodeDirectory, createAgentWorker, projectCodeDirectory } from './agent-runner.mjs';
 import { sendZip, taskBundle } from './export.mjs';
 import { openStore, projectColors, RequestError } from './store.mjs';
@@ -111,7 +110,9 @@ api.get('/projects', (_request, response) => response.json(store.projects()));
 api.post('/projects', async (request, response) => {
   response.status(201).json(store.createProject(await projectFields(request.body)));
 });
-api.get('/projects/:id', (request, response) => response.json(store.board(request.params.id)));
+api.get('/projects/:id', (request, response) => response.json(store.board(request.params.id, request.query)));
+api.get('/projects/:id/revision', (_request, response) => response.json({revision: store.revision()}));
+api.get('/projects/:id/search', (request, response) => response.json(store.search(request.params.id, request.query)));
 api.get('/projects/:id/archive', (request, response) => response.json(store.archivedTasks(request.params.id)));
 api.patch('/projects/:id', async (request, response) => {
   response.json(store.editProject(request.params.id, await projectFields(request.body)));
@@ -155,6 +156,16 @@ api.patch('/columns/:id', (request, response) => {
   const name = readText(request.body?.name, 'Название колонки', 60, true);
   response.json(store.editColumn(request.params.id, name));
 });
+api.param('id', (request, _response, next, ref) => {
+  if (request.path.startsWith('/tasks/')) request.params.id = store.resolveTask(ref);
+  next();
+});
+api.post('/tasks/:id/entries', (request, response) => {
+  response.status(201).json(store.addEntry(request.params.id, request.body));
+});
+api.patch('/tasks/:id/entries/:entryId', (request, response) => {
+  response.json(store.markEntry(request.params.id, request.params.entryId, request.body));
+});
 api.get('/tasks/:id', (request, response) => response.json(store.taskDetails(request.params.id)));
 api.post('/tasks/:id/agent/stop', (request, response) => {
   agentWorker.cancel(store.stopAgentRun(request.params.id));
@@ -163,14 +174,14 @@ api.post('/tasks/:id/agent/stop', (request, response) => {
 api.patch('/tasks/:id/archive', (request, response) => {
   const archived = request.body?.archived;
   if (typeof archived !== 'boolean') throw new RequestError(400, 'Укажите состояние архива.');
-  store.setTaskArchived(request.params.id, archived);
+  store.setTaskArchived(request.params.id, archived, request.body);
   if (archived) agentWorker.cancel(store.stopAgentRun(request.params.id));
   response.status(204).end();
 });
 api.patch('/tasks/:id/position', (request, response) => {
   const columnId = readText(request.body?.columnId, 'Колонка', 36, true);
   const beforeId = readText(request.body?.beforeId, 'Следующая задача', 36) || null;
-  response.json(store.moveTask(request.params.id, columnId, beforeId));
+  response.json(store.moveTask(request.params.id, columnId, beforeId, request.body));
 });
 
 const uploadOptions = {
@@ -209,25 +220,8 @@ function formDetails(request, message) {
   }
 }
 
-function readTaskTags(value) {
-  if (value === undefined) return;
-  if (!Array.isArray(value) || value.some((tag) => typeof tag !== 'string')) {
-    throw new RequestError(400, 'Укажите теги текстом.');
-  }
-  const tags = normalizeTaskTags(value);
-  if (tags.length > maxTaskTags || tags.some((tag) => tag.length > maxTaskTagLength)) {
-    throw new RequestError(400, `В карточке может быть до ${maxTaskTags} тегов длиной до ${maxTaskTagLength} символов.`);
-  }
-  return tags;
-}
-
 function taskFields(request) {
-  const body = formDetails(request, 'Данные задачи повреждены.');
-  const title = readText(body?.title, 'Название задачи', 180, true);
-  const description = typeof body?.description === 'string' ? body.description : '';
-  if (description.length > 100_000) throw new RequestError(400, 'Описание задачи вмещает до 100000 символов.');
-  const columnId = body?.columnId === undefined ? undefined : readText(body.columnId, 'Колонка', 36, true);
-  return { title, description, columnId, tags: readTaskTags(body?.tags) };
+  return formDetails(request, 'Данные задачи повреждены.');
 }
 
 function withUploadedFiles(request, operation) {
@@ -392,7 +386,7 @@ app.use((error, _request, response, next) => {
   const status = error.status ?? 500;
   if (status >= 500) console.error(error);
   const message = error instanceof RequestError ? error.message : 'Не удалось выполнить действие.';
-  response.status(status).json({ error: message });
+  response.status(status).json({ error: message, task: error.task });
 });
 
 function shutdown() {

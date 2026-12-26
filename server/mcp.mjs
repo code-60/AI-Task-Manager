@@ -1,5 +1,7 @@
-import { access, readFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { taskSchema, versionSchema } from './work.mjs';
+import { access, readFile, realpath, stat, copyFile, rm } from 'node:fs/promises';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -19,7 +21,31 @@ const server = new McpServer({ name: 'ai-task-manager', version: '1.0.0' }, {
 });
 
 const projectScope = { projectId: z.uuid().describe('Project ID from list_projects') };
-const taskScope = { ...projectScope, taskId: z.uuid().describe('Card ID from list_tasks') };
+
+const taskRef = z.string().trim().min(1).max(40).describe('Card number, UUID or 8-character ID prefix');
+const taskScope = { ...projectScope, taskId: taskRef };
+const session = z.string().trim().min(1).max(100).optional();
+const columnRef = z.string().trim().min(1).max(60).describe('Column ID or exact name');
+
+function scopedTask({projectId, taskId}) {
+  store.mcpProject(projectId);
+  return store.resolveTask(taskId, projectId);
+}
+
+function cardResult(task) {
+  return textResult({task: {...taskSummary(task), attachments: task.attachments.filter((f) => !f.private)}});
+}
+
+function modify({projectId, taskId, ...input}) {
+  const id = scopedTask({projectId,taskId});
+  try {
+    return cardResult(store.editTask(id, input));
+  } catch (error) {
+    if (!error.task) throw error;
+    return {...textResult({status:409, error:error.message, task:taskSummary(error.task)}), isError:true};
+  }
+}
+
 const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function textResult(value, ...content) {
@@ -30,9 +56,9 @@ function attachmentDetails({ id, filename, mime, size, caption, storedName }, ki
   return { id, filename, mime, size, caption, kind, localPath: join(dataDirectory, 'attachments', storedName) };
 }
 
-function taskSummary({ id, title, columnId, column, description, createdAt, updatedAt, tags, agentRun }) {
+function taskSummary({attachments, agentRun, history, ...task}) {
   return {
-    id, title, columnId, column, description, createdAt, updatedAt, tags,
+    ...task,
     agent: agentRun && { provider: agentRun.provider, state: agentRun.state, report: agentRun.message },
   };
 }
@@ -63,14 +89,14 @@ server.registerTool('get_task', {
   description: 'Read a card, its attachments, and the project notes with their attachments without claiming the card.',
   inputSchema: taskScope,
   annotations: { readOnlyHint: true },
-}, ({ projectId, taskId }) => textResult(context(store.mcpContext(projectId, taskId))));
+}, ({ projectId, taskId }) => textResult(context(store.mcpContext(projectId, scopedTask({projectId,taskId})))));
 
 server.registerTool('claim_task', {
   description: 'Take a free card from To Do and move it to In Progress. Pass a taskId or omit it for the first available card. Returns the full task context and claimId to keep until submission.',
-  inputSchema: { ...projectScope, taskId: taskScope.taskId.optional() },
+  inputSchema: { ...projectScope, taskId: taskRef.optional(), session },
   annotations: { destructiveHint: false },
-}, ({ projectId, taskId }) => {
-  const claimed = store.claimMcpTask(projectId, taskId);
+}, ({ projectId, taskId, session }) => {
+  const claimed = store.claimMcpTask(projectId, taskId && scopedTask({projectId, taskId}), session);
   return textResult(claimed ? context(claimed) : { task: null, message: 'Нет свободных карточек в «К выполнению».' });
 });
 
@@ -84,7 +110,7 @@ server.registerTool('submit_task', {
   },
   annotations: { destructiveHint: false, idempotentHint: true },
 }, ({ projectId, taskId, claimId, outcome, report }) => {
-  return textResult({ task: taskSummary(store.finishMcpTask(projectId, taskId, claimId, outcome, report)) });
+  return textResult({ task: taskSummary(store.finishMcpTask(projectId, scopedTask({projectId, taskId}), claimId, outcome, report)) });
 });
 
 server.registerTool('read_attachment', {
@@ -92,7 +118,7 @@ server.registerTool('read_attachment', {
   inputSchema: { ...taskScope, id: z.uuid().describe('Attachment ID'), kind: z.enum(['task', 'note']) },
   annotations: { readOnlyHint: true },
 }, async ({ projectId, taskId, id, kind }) => {
-  const file = attachmentDetails(store.mcpAttachment(projectId, taskId, id, kind), kind);
+  const file = attachmentDetails(store.mcpAttachment(projectId, scopedTask({projectId, taskId}), id, kind), kind);
   if (inlineImageTypes.has(file.mime) && file.size <= 1024 * 1024) {
     const bytes = await readFile(file.localPath);
     return textResult(file, { type: 'image', mimeType: file.mime, data: bytes.toString('base64') });
@@ -102,6 +128,90 @@ server.registerTool('read_attachment', {
   }
   await access(file.localPath);
   return textResult(file);
+});
+
+
+server.registerTool('search_tasks', {
+  description: 'Find active cards by number, title, description, or activity. Returns short snippets. Use assignee=none for unassigned.',
+  inputSchema: { ...projectScope, q:z.string().max(200).optional(), tag:z.string().optional(),
+    assignee:session, columnId:columnRef.optional(), state:taskSchema.shape.state, limit:z.int().min(1).max(100).optional() },
+  annotations: {readOnlyHint:true},
+}, ({projectId,...filters}) => {
+  store.mcpProject(projectId);
+  if (filters.columnId) filters.columnId = store.mcpColumn(projectId,filters.columnId);
+  return textResult({tasks:store.search(projectId,filters)});
+});
+
+const fields = {
+  ...taskSchema.shape,
+  tags:z.array(z.string()).optional(),
+  columnId:columnRef.optional(),
+};
+server.registerTool('create_task', {
+  description: 'Create a task. Defaults to Planning. Only a title is required.',
+  inputSchema: {...projectScope, ...fields, title:z.string().trim().min(1).max(180)},
+}, ({projectId, columnId, ...input}) => cardResult(store.createTask(store.mcpColumn(projectId,columnId),input)));
+
+server.registerTool('update_task', {
+  description: 'Patch only supplied fields. Pass version from get_task to detect conflicts. author identifies the editing session.',
+  inputSchema: {...taskScope,...fields},
+}, (args) => {
+  if (args.columnId) args.columnId = store.mcpColumn(args.projectId,args.columnId);
+  return modify(args);
+});
+
+server.registerTool('set_task_state', {
+  description: 'Set doing, waiting or free with optional now, next, wait, assignee and version.',
+  inputSchema:{...taskScope, ...taskSchema.pick({assignee:true, now:true, next:true, wait:true, author:true, version:true}).shape,
+    state:z.enum(['free','doing','waiting'])},
+}, modify);
+
+server.registerTool('move_task', {
+  description:'Move to a column in the same project by name or ID.',
+  inputSchema:{...taskScope, columnId:columnRef, author:session, version:versionSchema},
+}, (args) => modify({...args,columnId:store.mcpColumn(args.projectId,args.columnId)}));
+
+server.registerTool('add_entry', {
+  description:'Append an independent activity entry, without a version. Supply the session name as author.',
+  inputSchema:{...taskScope, text:z.string().min(1).max(24000), author:session},
+}, (args) => {
+  const saved = store.addEntry(scopedTask(args),args);
+  return textResult({entry:saved.entries[0],version:saved.version});
+});
+
+server.registerTool('mark_entry', {
+  description: 'Mark a feed entry obsolete or current without deleting it.',
+  inputSchema:{...taskScope,entryId:z.uuid(), obsolete:z.boolean(), author:session},
+}, (args) => cardResult(store.markEntry(scopedTask(args),args.entryId,args)));
+
+server.registerTool('attach_file', {
+  description:'Attach a regular file from the configured project directory, by absolute or relative path.',
+  inputSchema:{...taskScope,path:z.string().min(1),author:session},
+}, async (args) => {
+  const id = scopedTask(args);
+  const directory = await realpath(store.mcpProject(args.projectId).codeDirectory);
+  const file = await realpath(resolve(directory,args.path));
+  const parts = relative(directory,file).split(sep);
+  if (parts.some((part) => part.startsWith('.')) || /\.(key|pem|p12|pfx)$/i.test(file)) {
+    throw new Error('Выберите обычный файл внутри папки проекта.');
+  }
+  const info = await stat(file);
+  if (!info.isFile() || info.size > 500 * 1024 * 1024) throw new Error('Выберите файл до 500 МБ.');
+  const storedName = randomUUID();
+  const filename = basename(file);
+  const mime = ({'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp',
+    '.gif':'image/gif','.mp4':'video/mp4','.mov':'video/quicktime','.mp3':'audio/mpeg','.wav':'audio/wav',
+    '.pdf':'application/pdf','.txt':'text/plain'})[extname(filename).toLowerCase()] ?? 'application/octet-stream';
+  const destination = join(dataDirectory,'attachments',storedName);
+  await copyFile(file, destination);
+  try {
+    if (scopedTask(args) !== id || store.mcpProject(args.projectId).codeDirectory !== directory) throw new Error('Папка изменилась.');
+    const saved = store.addAttachments(id,[{filename,mime,storedName,size:info.size}],args.author);
+    return cardResult(saved);
+  } catch (error) {
+    await rm(destination,{force:true});
+    throw error;
+  }
 });
 
 server.server.onclose = () => store.close();

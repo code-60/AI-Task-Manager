@@ -1,3 +1,5 @@
+import { assignPrefix, nextNumber, migrateWork, filtersMatch, searchCards, historyRow, taskSchema, authorSchema, entrySchema } from './work.mjs';
+import * as z from 'zod/v4';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -162,6 +164,7 @@ export function openStore(filename) {
         ALTER TABLE project_agents DROP COLUMN codeDirectory;
       `);
     }
+    migrateWork(db, all, get, run);
   });
 
   function project(id) {
@@ -241,18 +244,135 @@ export function openStore(filename) {
     return details;
   }
 
-  function withTaskTags({ tags, ...details }) {
-    return { ...details, tags: JSON.parse(tags) };
+
+  const instance = randomUUID();
+  function revision() {
+    const { data_version } = get('PRAGMA data_version');
+    return [instance, data_version, get('SELECT total_changes() n').n, Math.floor(Date.now() / 60000)].join('/');
+  }
+
+  function resolveTask(ref, projectId) {
+    const matches = all(`SELECT t.id FROM tasks t JOIN columns c ON c.id=t.columnId
+      WHERE (t.id=? OR t.number=? OR (length(?)=8 AND substr(t.id,1,8)=?)) AND (? IS NULL OR c.projectId=?) LIMIT 2`,
+      ref, ref.toUpperCase(), ref, ref.toLowerCase(), projectId ?? null, projectId ?? null);
+    if (matches.length > 1) throw new RequestError(409, 'Совпало несколько карточек. Укажите полный номер или id.');
+    if (!matches.length) throw new RequestError(404, 'Задача не найдена.');
+    return matches[0].id;
+  }
+
+  function withTaskTags({ tags, wait, ...details }) {
+    const waiting = wait ? JSON.parse(wait) : null;
+    let ready = false;
+    if (waiting?.type === 'date') ready = Date.now() >= new Date(waiting.target + 'T00:00:00').getTime();
+    if (waiting?.type === 'task' || waiting?.type === 'release') {
+      const target = get('SELECT t.id,c.done FROM tasks t JOIN columns c ON t.columnId=c.id WHERE t.number=?', waiting.target);
+      ready = Boolean(target?.done);
+    }
+    return { ...details, tags: JSON.parse(tags), wait: waiting, ready, ownerPending: waiting?.type === 'owner' };
   }
 
   function taskDetails(id) {
     const selected = task(id);
     const agentRun = get('SELECT id, provider, state, message, workspace FROM agent_runs WHERE taskId = ?', id) ?? null;
-    return { ...withTaskTags(selected), attachments: attachments(id).map(publicAttachment), agentRun };
+    const entries = all('SELECT * FROM entries WHERE taskId=? ORDER BY rowid DESC', id);
+    const history = all('SELECT * FROM task_history WHERE taskId=? ORDER BY rowid DESC', id);
+    return { ...withTaskTags(selected), projectId: column(selected.columnId).projectId,
+      attachments: attachments(id).map(publicAttachment), agentRun, entries, history };
   }
 
-  function touchTask(id) {
-    run('UPDATE tasks SET updatedAt = max(coalesce(updatedAt, 0) + 1, ?) WHERE id = ?', Date.now(), id);
+  function checkVersion(id, version) {
+    if (version !== undefined && task(id).version !== version) {
+      const error = new RequestError(409, 'Карточку уже изменили. Сверьте изменения перед сохранением.');
+      error.task = taskDetails(id);
+      throw error;
+    }
+  }
+
+  function touchTask(id, author, action = 'Изменился запуск агента', previousDescription = null) {
+    run('UPDATE tasks SET version=version+1, updatedAt=max(coalesce(updatedAt, 0)+1, ?) WHERE id=?', Date.now(), id);
+    historyRow(run, id, author, action, previousDescription);
+  }
+
+  function parse(schema, data) {
+    const result = schema.safeParse(data);
+    if (!result.success) throw new RequestError(400, 'Проверьте поле «' + (result.error.issues[0].path.join('.') || 'данные') + '».');
+    return result.data;
+  }
+
+  function writeWork(id, current, fields, projectId) {
+    const { assignee=current.assignee, state=current.state, now=current.now, next=current.next } = fields;
+    const wait = state === 'waiting' ? (fields.wait === undefined ? JSON.parse(current.wait) : fields.wait) : null;
+    if (wait?.type === 'task' || wait?.type === 'release') {
+      const ref = resolveTask(wait.target, projectId);
+      if (ref === id) throw new RequestError(400, 'Задача не может ждать себя.');
+      wait.target = task(ref).number;
+    }
+    if (wait?.type === 'date' && !z.iso.date().safeParse(wait.target).success) {
+      throw new RequestError(400, 'Укажите дату ожидания.');
+    }
+    const waiting = wait ? JSON.stringify(wait) : null;
+    const stateChanged = state !== current.state || waiting !== current.wait && wait?.target !== JSON.parse(current.wait)?.target;
+    const changed = [];
+    if (assignee !== current.assignee) changed.push('Исполнитель — ' + (assignee || 'не назначен'));
+    if (state !== current.state || waiting !== current.wait) {
+      changed.push(({free:'Свободна',doing:'Делаю',waiting:'Жду'})[state] + (wait?.target ? ' · ' + wait.target : ''));
+    }
+    if (now !== current.now) changed.push('Сейчас — ' + (now || 'очищено'));
+    if (next !== current.next) changed.push('Дальше — ' + (next || 'очищено'));
+    if (changed.length) {
+      run('UPDATE tasks SET assignee=?, state=?, now=?, next=?, wait=?, stateSince=? WHERE id=?',
+        assignee, state, now, next, waiting, stateChanged || assignee !== current.assignee ? Date.now() : current.stateSince, id);
+    }
+    return changed;
+  }
+
+  function insertTask(columnId, input, files = []) {
+    const fields = parse(taskSchema.required({title:true}), input);
+    const {title, description='', tags=[], author} = fields;
+    const destination = column(columnId);
+    const id = randomUUID();
+    const now = Date.now();
+    run(`INSERT INTO tasks (id,columnId,title,description,position,createdAt,updatedAt,tags,number)
+         VALUES (?,?,?,?,?,?,?,?,?)`, id, columnId, title, description, nextTaskPosition(columnId), now, now,
+      JSON.stringify(tags), nextNumber(destination.projectId, get));
+    writeWork(id, task(id), fields, destination.projectId);
+    insertAttachments(id, files);
+    historyRow(run, id, author, 'Создана в «' + destination.name + '»');
+    if (isTodoColumn(destination)) enqueueAgentRun(id, destination.projectId, now);
+    return taskDetails(id);
+  }
+
+  function board(id, filters = {}) {
+    const stamp = revision();
+    const selected = projectDetails(id);
+    const columns = all('SELECT * FROM columns WHERE projectId = ? ORDER BY position', id);
+    const tags = new Set();
+    const assignees = new Set();
+    for (const current of columns) {
+      const items = all(`
+        SELECT t.id,t.title,t.columnId,t.createdAt,t.updatedAt,t.tags,t.version,t.number,t.assignee,
+          t.state,t.stateSince,t.now,t.next,t.wait,j.state AS agentState,
+          (SELECT count(*) FROM attachments a WHERE a.taskId=t.id) AS attachmentCount,
+          (SELECT a.id FROM attachments a WHERE a.taskId=t.id AND a.mime LIKE 'image/%' ORDER BY a.rowid LIMIT 1) AS photoId
+        FROM tasks t LEFT JOIN agent_runs j ON j.taskId=t.id
+        WHERE t.columnId=? AND t.archivedAt IS NULL ORDER BY t.position`, current.id);
+      const limit = current.done && filters.doneLimit ? Math.max(1, Number(filters.doneLimit) || 40) : Infinity;
+      current.tasks = [];
+      current.total = 0;
+      for (const row of items) {
+        if (row.assignee) assignees.add(row.assignee);
+        const item = withTaskTags(row);
+        item.tags.forEach((tag) => tags.add(tag));
+        if (!filtersMatch(item, filters)) continue;
+        if (current.total++ < limit) current.tasks.push(item);
+      }
+    }
+    return {project:selected, columns, revision:stamp, tags:[...tags].sort(), assignees:[...assignees].sort()};
+  }
+
+  function changeLog(current, columnId) {
+    return columnId === current.columnId ? 'Изменён порядок' :
+      'Перенесена из «' + column(current.columnId).name + '» в «' + column(columnId).name + '»';
   }
 
   function rewriteOrder(columnId, taskIds) {
@@ -390,6 +510,7 @@ export function openStore(filename) {
         const id = randomUUID();
         run('INSERT INTO projects (id, name, description, color, createdAt, designFile) VALUES (?, ?, ?, ?, ?, ?)',
           id, name, description, color, Date.now(), designFile);
+        assignPrefix(id, name, get, run);
         insertPlanningColumn(id);
         const insertColumn = db.prepare('INSERT INTO columns (id, projectId, name, position, done) VALUES (?, ?, ?, ?, ?)');
         for (const [position, [columnName, done]] of defaultColumns.entries()) {
@@ -504,26 +625,14 @@ export function openStore(filename) {
 
     noteAttachment: (id) => requireRow('note_attachments', id, 'Файл не найден.'),
 
-    board(id) {
-      const selected = projectDetails(id);
-      const columns = all('SELECT * FROM columns WHERE projectId = ? ORDER BY position', id);
-      for (const current of columns) {
-        current.tasks = all(`
-          SELECT t.id, t.title, t.columnId, t.createdAt, t.updatedAt, t.tags, j.state AS agentState,
-            (SELECT count(*) FROM attachments a WHERE a.taskId = t.id) AS attachmentCount,
-            (SELECT a.id FROM attachments a WHERE a.taskId = t.id AND a.mime LIKE 'image/%'
-              ORDER BY a.rowid LIMIT 1) AS photoId
-          FROM tasks t LEFT JOIN agent_runs j ON j.taskId = t.id
-          WHERE t.columnId = ? AND t.archivedAt IS NULL ORDER BY t.position
-        `, current.id).map(withTaskTags);
-      }
-      return { project: selected, columns };
-    },
+    board,
+    revision,
+    search: (id, filters) => searchCards(board(id).columns.flatMap((c) => c.tasks), filters, get, all),
 
     archivedTasks(projectId) {
       project(projectId);
       return all(`
-        SELECT t.id, t.title, t.archivedAt, c.name AS columnName
+        SELECT t.id, t.number, t.title, t.archivedAt, c.name AS columnName
         FROM tasks t JOIN columns c ON c.id = t.columnId
         WHERE c.projectId = ? AND t.archivedAt IS NOT NULL
         ORDER BY t.archivedAt DESC, t.rowid DESC
@@ -556,63 +665,87 @@ export function openStore(filename) {
       });
     },
 
-    taskDetails,
 
-    createTask(columnId, { title, description, tags = [] }, files) {
+    taskDetails: (ref) => taskDetails(resolveTask(ref)),
+    resolveTask,
+    createTask: (columnId, fields, files) => transaction(() => insertTask(columnId, fields, files)),
+
+    editTask(id, input, files = []) {
       return transaction(() => {
-        const destination = column(columnId);
-        const id = randomUUID();
-        const now = Date.now();
-        run('INSERT INTO tasks (id, columnId, title, description, position, createdAt, updatedAt, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          id, columnId, title, description, nextTaskPosition(columnId), now, now, JSON.stringify(tags));
+        const fields = parse(taskSchema, input);
+        checkVersion(id, fields.version);
+        const current = activeTask(id);
+        const {title=current.title, description=current.description, columnId=current.columnId, tags, author} = fields;
+        const nextTags = tags === undefined ? current.tags : JSON.stringify(tags);
+        const changed = writeWork(id, current, fields, column(current.columnId).projectId);
+        if (columnId !== current.columnId) {
+          move(current, columnId, null);
+          changed.push(changeLog(current, columnId));
+        }
+        if (title !== current.title) changed.push('Название — ' + title);
+        if (description !== current.description) changed.push('Обновлено описание');
+        if (nextTags !== current.tags) changed.push('Теги — ' + (tags.join(', ') || 'очищены'));
+        if (files.length) changed.push('Добавлены файлы (' + files.length + ')');
+        run('UPDATE tasks SET title=?,description=?,tags=? WHERE id=?', title, description, nextTags, id);
         insertAttachments(id, files);
-        if (isTodoColumn(destination)) enqueueAgentRun(id, destination.projectId, now);
+        if (changed.length) touchTask(id, author, changed.join(' · '), description !== current.description ? current.description : null);
         return taskDetails(id);
       });
     },
 
-    editTask(id, { title, description, columnId, tags }, files) {
+    addEntry(id, body) {
+      return transaction(() => {
+        activeTask(id);
+        const {text, author} = parse(entrySchema, body);
+        run('INSERT INTO entries (id,taskId,text,author,createdAt) VALUES (?,?,?,?,?)', randomUUID(),id,text,author || null,Date.now());
+        touchTask(id,author,'Добавлена запись');
+        return taskDetails(id);
+      });
+    },
+
+    markEntry(id, entryId, body) {
+      return transaction(() => {
+        activeTask(id);
+        const {obsolete, author} = parse(z.object({obsolete:z.boolean(), author:authorSchema}), body);
+        if (!run('UPDATE entries SET obsolete=? WHERE id=? AND taskId=?', +obsolete, entryId, id).changes) {
+          throw new RequestError(404, 'Запись не найдена.');
+        }
+        touchTask(id,author,obsolete ? 'Запись отмечена устаревшей' : 'Запись снова актуальна');
+        return taskDetails(id);
+      });
+    },
+
+    moveTask(id, columnId, beforeId, body = {}) {
       return transaction(() => {
         const current = activeTask(id);
-        const nextTags = tags === undefined ? current.tags : JSON.stringify(tags);
-        const moved = Boolean(columnId && columnId !== current.columnId);
-        if (moved) move(current, columnId, null);
-        run('UPDATE tasks SET title = ?, description = ?, tags = ? WHERE id = ?', title, description, nextTags, id);
-        insertAttachments(id, files);
-        if (title !== current.title || description !== current.description || nextTags !== current.tags || moved || files.length) {
-          touchTask(id);
-        }
+        checkVersion(id, body.version);
+        if (move(current, columnId, beforeId)) touchTask(id, parse(authorSchema, body.author), changeLog(current,columnId));
         return taskDetails(id);
       });
     },
 
-    moveTask(id, columnId, beforeId) {
-      return transaction(() => {
-        if (move(activeTask(id), columnId, beforeId)) touchTask(id);
-        return taskDetails(id);
-      });
-    },
-
-    setTaskArchived(id, archived) {
+    setTaskArchived(id, archived, body = {}) {
       transaction(() => {
         const current = task(id);
+        checkVersion(id, body.version);
+        const author = parse(authorSchema, body.author);
         if (archived && current.archivedAt === null) {
           run('UPDATE tasks SET archivedAt = ? WHERE id = ?', Date.now(), id);
           cancelQueuedRun(id);
-          touchTask(id);
+          touchTask(id, author, 'Перенесена в архив');
         }
         if (!archived && current.archivedAt !== null) {
           run('UPDATE tasks SET archivedAt = NULL, position = ? WHERE id = ?', nextTaskPosition(current.columnId), id);
-          touchTask(id);
+          touchTask(id, author, 'Восстановлена из архива');
         }
       });
     },
 
-    addAttachments(taskId, files) {
+    addAttachments(taskId, files, author) {
       return transaction(() => {
         activeTask(taskId);
         insertAttachments(taskId, files);
-        if (files.length) touchTask(taskId);
+        if (files.length) touchTask(taskId, author, 'Добавлены файлы (' + files.length + ')');
         return taskDetails(taskId);
       });
     },
@@ -624,7 +757,7 @@ export function openStore(filename) {
         const selected = attachmentForEdit(id);
         if (selected.caption !== caption) {
           run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
-          touchTask(selected.taskId);
+          touchTask(selected.taskId, null, 'Изменена подпись к файлу');
         }
         return taskDetails(selected.taskId);
       });
@@ -635,7 +768,7 @@ export function openStore(filename) {
         const selected = attachmentForEdit(id);
         queueFileDeletions([selected]);
         run('DELETE FROM attachments WHERE id = ?', id);
-        touchTask(selected.taskId);
+        touchTask(selected.taskId, null, 'Удалено вложение');
       });
     },
 
@@ -714,18 +847,28 @@ export function openStore(filename) {
           const todo = namedColumn(current.projectId, 'К выполнению');
           if (!current.isPlanning && current.name === 'В работе' && todo) move(selected, todo.id, null);
         }
-        if (stopped) touchTask(taskId);
+        if (stopped?.provider === 'mcp') writeWork(taskId, selected, {state:'free'}, column(selected.columnId).projectId);
+        if (stopped) touchTask(taskId, null, 'Запуск остановлен');
         return stopped?.id;
       });
     },
 
+    mcpProject,
+    mcpColumn(projectId, ref) {
+      mcpProject(projectId);
+      const selected = ref
+        ? get('SELECT id FROM columns WHERE projectId=? AND (id=? OR name=?) ORDER BY position LIMIT 1', projectId,ref,ref)
+        : get('SELECT id FROM columns WHERE projectId=? AND isPlanning=1',projectId);
+      if (!selected) throw new RequestError(404, 'Колонка не найдена.');
+      return selected.id;
+    },
     mcpProjects: () => all('SELECT id, name, codeDirectory FROM projects WHERE codeDirectory IS NOT NULL ORDER BY name'),
 
     mcpTasks(projectId) {
       mcpProject(projectId);
       return all(`
-        SELECT t.id, t.title, t.createdAt, t.updatedAt, t.tags, c.name AS column, j.state AS agentState,
-          (c.name = 'К выполнению' AND c.isPlanning = 0 AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
+        SELECT t.id, t.title, t.createdAt, t.updatedAt, t.tags,t.version,t.number,t.assignee,t.state,t.stateSince,t.now,t.next,t.wait,t.columnId, c.name AS column, j.state AS agentState,
+          (t.assignee='' AND t.state='free' AND c.name = 'К выполнению' AND c.isPlanning = 0 AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
         FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
         WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
       `, projectId).map(({ available, ...task }) => ({ ...withTaskTags(task), available: Boolean(available) }));
@@ -743,16 +886,16 @@ export function openStore(filename) {
       return file;
     },
 
-    claimMcpTask(projectId, taskId) {
+    claimMcpTask(projectId, taskId, session = '') {
       return transaction(() => {
         const selected = mcpProject(projectId);
         if (taskId) mcpTask(projectId, taskId);
         const candidate = get(`
           SELECT t.* FROM tasks t JOIN columns c ON c.id = t.columnId LEFT JOIN agent_runs j ON j.taskId = t.id
           WHERE c.projectId = ? AND c.name = 'К выполнению' AND c.isPlanning = 0 AND t.archivedAt IS NULL
-            AND coalesce(j.state, '') NOT IN ('queued', 'running') AND (? IS NULL OR t.id = ?)
+            AND coalesce(j.state, '') NOT IN ('queued', 'running') AND (t.id = ? OR (? IS NULL AND (t.assignee='' OR t.assignee=?) AND t.state='free'))
           ORDER BY c.position, t.position LIMIT 1
-        `, projectId, taskId ?? null, taskId ?? null);
+        `, projectId, taskId ?? null, taskId ?? null, session);
         if (!candidate && taskId) throw new RequestError(409, 'Карточка недоступна для ручного запуска.');
         if (!candidate) return null;
         const working = namedColumn(projectId, 'В работе');
@@ -766,7 +909,8 @@ export function openStore(filename) {
             message = '', workspace = NULL
         `, claimId, candidate.id, selected.codeDirectory, Date.now());
         move(candidate, working.id, null);
-        touchTask(candidate.id);
+        writeWork(candidate.id, candidate, {assignee: session || candidate.assignee, state:'doing'}, projectId);
+        touchTask(candidate.id,session,changeLog(candidate, working.id));
         return { claimId, ...mcpContext(projectId, candidate.id) };
       });
     },
@@ -786,7 +930,8 @@ export function openStore(filename) {
           move(current, target.id, null);
         }
         run('UPDATE agent_runs SET state = ?, message = ? WHERE id = ?', state, message, claimId);
-        touchTask(taskId);
+        writeWork(taskId, current, {state:'free'}, projectId);
+        touchTask(taskId, null, outcome === 'review' ? 'Передано на проверку' : 'Возвращено в очередь');
         return taskDetails(taskId);
       });
     },

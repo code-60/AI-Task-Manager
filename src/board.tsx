@@ -1,19 +1,30 @@
-import { lazy, Suspense, useEffect, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
-import { Archive, ArchiveRestore, ArrowUpRight, CalendarDays, CalendarPlus, Check, Circle, History, MoreHorizontal, Paperclip, Plus, SlidersHorizontal } from 'lucide-react';
-import { agentStates, errorMessage, get, openProjectDesign, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type MouseEvent } from 'react';
+import { Archive, ArchiveRestore, ArrowUpRight, CalendarDays, Check, Circle, MoreHorizontal, Plus, SlidersHorizontal } from 'lucide-react';
+import { errorMessage, get, openProjectDesign, save, setTaskArchived, type ArchivedTask, type Board, type Column, type Task } from './api';
 import { ProjectEditor } from './project-editor';
 import { ErrorMessage, Modal, ProjectGlyph } from './shared';
-import { TaskEditor, TaskTimestamp } from './task';
+import { TaskEditor } from './task';
+import { BoardTools, CardContent, CopyLink, emptyFilters, filterQuery, Sessions } from './board-work';
 
 const NotesScreen = lazy(() => import('./notes'));
-type ProjectTab = 'tasks' | 'notes';
+const donePage = 40;
+type ProjectTab = 'tasks' | 'notes' | 'sessions' | 'owner';
 
 function projectTab(): ProjectTab {
-  return new URLSearchParams(window.location.search).get('tab') === 'notes' ? 'notes' : 'tasks';
+  const tab = new URLSearchParams(window.location.search).get('tab');
+  return tab === 'notes' || tab === 'sessions' || tab === 'owner' ? tab : 'tasks';
+}
+
+function taskAddress(number?: string) {
+  const url = new URL(window.location.href);
+  if (number) url.searchParams.set('task', number);
+  else url.searchParams.delete('task');
+  window.history.replaceState(null, '', url);
 }
 
 export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDeleted: () => void }) {
-  const [board, setBoard] = useState<Board>();
+  const [loaded, setLoaded] = useState<{ board: Board; full: boolean }>();
+  const board = loaded?.board;
   const [error, setError] = useState('');
   const [taskEditor, setTaskEditor] = useState<{ columnId: string; task?: Task }>();
   const [projectEditor, setProjectEditor] = useState(false);
@@ -24,33 +35,80 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
   const [target, setTarget] = useState<{ columnId: string; beforeId: string | null }>();
   const [moving, setMoving] = useState(false);
   const [tab, setTab] = useState(projectTab);
-  const watchAgent = tab === 'tasks' && Boolean(board?.project.codeDirectory || board?.columns.some((column) =>
-    column.tasks.some((task) => task.agentState === 'queued' || task.agentState === 'running')));
+  const [filters, setFilters] = useState(emptyFilters);
+  const [doneLimit, setDoneLimit] = useState(donePage);
+  const [loadingError, setLoadingError] = useState('');
+  const latestLoad = useRef(0);
+  const full = tab === 'sessions' || tab === 'owner';
+  const query = full ? '' : `?doneLimit=${doneLimit}&${filterQuery(filters)}`;
+
+  const refresh = useCallback(async () => {
+    const sequence = ++latestLoad.current;
+    try {
+      const value = await get<Board>(`/projects/${id}${query}`);
+      if (sequence === latestLoad.current) { setLoaded({ board: value, full }); setLoadingError(''); }
+    } catch (reason) {
+      if (sequence === latestLoad.current) setLoadingError(errorMessage(reason));
+    }
+  }, [id, query, full]);
 
   useEffect(() => {
-    let current = true;
-    get<Board>(`/projects/${id}`)
-      .then((value) => { if (current) setBoard(value); })
-      .catch((reason) => { if (current) setError(errorMessage(reason)); });
-    return () => { current = false; };
+    void refresh();
+    return () => { latestLoad.current++; };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (dragging || moving) return;
+    let active = true;
+    let checking = false;
+    async function check() {
+      if (document.hidden || checking) return;
+      checking = true;
+      try {
+        const { revision } = await get<{ revision: string }>(`/projects/${id}/revision`);
+        if (active && (revision !== board?.revision || loadingError)) await refresh();
+      } catch (reason) {
+        if (active) setLoadingError(errorMessage(reason));
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = window.setInterval(check, 3000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [id, board?.revision, refresh, dragging, moving, loadingError]);
+
+  const openTask = useCallback(async (taskId: string) => {
+    setError('');
+    try {
+      const task = await get<Task>(`/tasks/${encodeURIComponent(taskId)}`);
+      if (task.projectId !== id) throw new Error('Задача относится к другому проекту.');
+      setTaskEditor({ columnId: task.columnId, task });
+      taskAddress(task.number);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
   }, [id]);
 
   useEffect(() => {
-    if (!watchAgent) return;
-    let current = true;
-    const timer = window.setInterval(() => {
-      void get<Board>(`/projects/${id}`).then((value) => {
-        if (current) setBoard(value);
-      }).catch(() => {});
-    }, 2200);
-    return () => { current = false; window.clearInterval(timer); };
-  }, [id, watchAgent]);
+    const locate = () => {
+      setTab(projectTab());
+      const number = new URLSearchParams(window.location.search).get('task');
+      if (number) void openTask(number);
+    };
+    locate();
+    window.addEventListener('popstate', locate);
+    return () => window.removeEventListener('popstate', locate);
+  }, [openTask]);
 
-  useEffect(() => {
-    const syncTab = () => setTab(projectTab());
-    window.addEventListener('popstate', syncTab);
-    return () => window.removeEventListener('popstate', syncTab);
-  }, []);
+  function closeTask() {
+    taskAddress();
+    setTaskEditor(undefined);
+  }
 
   function switchTab(event: MouseEvent<HTMLAnchorElement>, next: ProjectTab) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -58,14 +116,6 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
     if (next === tab) return;
     window.history.pushState(null, '', event.currentTarget.href);
     setTab(next);
-  }
-
-  async function refresh() {
-    try {
-      setBoard(await get<Board>(`/projects/${id}`));
-    } catch (reason) {
-      setError(errorMessage(reason));
-    }
   }
 
   async function openDesign() {
@@ -77,16 +127,6 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       setError(errorMessage(reason));
     } finally {
       setOpeningDesign(false);
-    }
-  }
-
-  async function openTask(taskId: string) {
-    setError('');
-    try {
-      const task = await get<Task>(`/tasks/${taskId}`);
-      setTaskEditor({ columnId: task.columnId, task });
-    } catch (reason) {
-      setError(errorMessage(reason));
     }
   }
 
@@ -109,7 +149,8 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
     setMoving(true);
     setError('');
     try {
-      await save(`/tasks/${taskId}/position`, 'PATCH', { columnId, beforeId });
+      const task = board?.columns.flatMap((column) => column.tasks).find((item) => item.id === taskId);
+      await save(`/tasks/${taskId}/position`, 'PATCH', { columnId, beforeId, version: task?.version });
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -123,9 +164,9 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
     setTarget(undefined);
   }
 
-  if (!board) return (
+  if (!loaded || !board) return (
     <main className="workspace">
-      {error ? <ErrorMessage text={error} /> : <p className="loading" role="status">Загрузка доски…</p>}
+      {loadingError ? <ErrorMessage text={loadingError} /> : <p className="loading" role="status">Загрузка доски…</p>}
     </main>
   );
 
@@ -148,6 +189,8 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       <nav className="project-tabs" aria-label="Разделы проекта">
         <a href={`/projects/${id}`} aria-current={tab === 'tasks' ? 'page' : undefined} onClick={(event) => switchTab(event, 'tasks')}>Tasks</a>
         <a href={`/projects/${id}?tab=notes`} aria-current={tab === 'notes' ? 'page' : undefined} onClick={(event) => switchTab(event, 'notes')}>Notes</a>
+        <a href={`/projects/${id}?tab=sessions`} aria-current={tab === 'sessions' ? 'page' : undefined} onClick={(event) => switchTab(event, 'sessions')}>Кто чем занят</a>
+        <a href={`/projects/${id}?tab=owner`} aria-current={tab === 'owner' ? 'page' : undefined} onClick={(event) => switchTab(event, 'owner')}>Ждёт владельца</a>
         {board.project.designFile && (
           <button className="open-design" title={`OpenPencil · ${board.project.designFile}`}
             disabled={openingDesign} onClick={() => { void openDesign(); }}>
@@ -156,9 +199,15 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
         )}
       </nav>
       <ErrorMessage text={error} />
-      {tab === 'tasks' ? <div className="board-scroll">
+      <ErrorMessage text={loadingError} />
+      {tab === 'tasks' && (
+        <BoardTools board={board} filters={filters} openTask={openTask}
+          onChange={(value) => { setFilters(value); setDoneLimit(donePage); }} />
+      )}
+      {full !== loaded.full && !loadingError && <p className="loading" role="status">Загрузка…</p>}
+      {tab === 'tasks' && !loaded.full && <div className="board-scroll">
         <div className="board" aria-label="Доска задач">
-          {board.columns.map((column, index) => (
+          {board.columns.map((column, index) => (!filters.columnId || filters.columnId === column.id) && (
             <section
               className={`column${target?.columnId === column.id ? ' column-active' : ''}`}
               key={column.id}
@@ -171,59 +220,35 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
                   {column.isPlanning ? <CalendarDays size={12} /> : column.done ? <Check size={12} /> : <Circle size={10} />}
                 </span>
                 <h2>{column.name}</h2>
-                <span className="column-count">{column.tasks.length}</span>
+                <span className="column-count">{column.total}</span>
                 <button className="icon-button column-menu" aria-label={`Переименовать колонку «${column.name}»`} onClick={() => setColumnEditor(column)}><MoreHorizontal size={19} /></button>
               </header>
               <div className="column-tasks">
                 {column.tasks.map((item) => (
-                  <button
-                    key={item.id}
-                    className={`task-card${dragging === item.id ? ' is-dragging' : ''}${target?.beforeId === item.id && dragging !== item.id ? ' drop-before' : ''}`}
-                    draggable={!moving}
-                    onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = 'move';
-                      event.dataTransfer.setData('text/plain', item.id);
-                      setDragging(item.id);
-                    }}
-                    onDragEnd={clearDrag}
-                    onDragOver={(event) => dropTarget(event, column.id, item.id)}
-                    onDrop={(event) => { void drop(event, column.id, item.id); }}
-                    onClick={() => { void openTask(item.id); }}
-                  >
-                    <span className="task-card-content">
-                      <span>{item.title}</span>
-                      {item.agentState && <span className={`task-agent-state state-${item.agentState}`}>{agentStates[item.agentState]}</span>}
-                      {item.attachmentCount > 0 && <span className="task-files" aria-label={`Вложения: ${item.attachmentCount}`}><Paperclip size={14} />{item.attachmentCount}</span>}
-                    </span>
-                    {item.photoId && <img
-                      key={item.photoId}
-                      className="task-thumbnail"
-                      src={`/api/attachments/${item.photoId}/thumbnail`}
-                      alt=""
-                      width={72}
-                      height={54}
-                      loading="lazy"
-                      decoding="async"
-                      draggable={false}
-                      onError={(event) => { event.currentTarget.hidden = true; }}
-                    />}
-                    {!!item.tags?.length && (
-                      <span className="task-tags task-card-tags">
-                        {item.tags.map((tag) => <span className="task-tag" key={tag} title={tag}><span>{tag}</span></span>)}
-                      </span>
-                    )}
-                    {(item.createdAt != null || item.updatedAt != null) && (
-                      <span className="task-card-dates">
-                        {item.createdAt != null && (
-                          <span><CalendarPlus size={12} aria-hidden="true" /><TaskTimestamp value={item.createdAt} compactLabel="Создана" /></span>
-                        )}
-                        {item.updatedAt != null && (
-                          <span><History size={12} aria-hidden="true" /><TaskTimestamp value={item.updatedAt} compactLabel="Обновлена" /></span>
-                        )}
-                      </span>
-                    )}
-                  </button>
+                  <div className="board-card" key={item.id}>
+                    <button
+                      className={`task-card${dragging === item.id ? ' is-dragging' : ''}${target?.beforeId === item.id && dragging !== item.id ? ' drop-before' : ''}`}
+                      draggable={!moving}
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = 'move';
+                        event.dataTransfer.setData('text/plain', item.id);
+                        setDragging(item.id);
+                      }}
+                      onDragEnd={clearDrag}
+                      onDragOver={(event) => dropTarget(event, column.id, item.id)}
+                      onDrop={(event) => { void drop(event, column.id, item.id); }}
+                      onClick={() => { void openTask(item.id); }}
+                    >
+                      <CardContent item={item} />
+                    </button>
+                    <CopyLink number={item.number} projectId={id} />
+                  </div>
                 ))}
+                {column.total > column.tasks.length && (
+                  <button className="button secondary load-tasks" onClick={() => setDoneLimit(column.tasks.length + donePage)}>
+                    Показать ещё {Math.min(donePage, column.total - column.tasks.length)} · {column.tasks.length} из {column.total}
+                  </button>
+                )}
               </div>
               <div className={`column-end${target?.columnId === column.id && target.beforeId === null ? ' drop-end' : ''}`}>
                 <button className="add-task" onClick={() => setTaskEditor({ columnId: column.id })}>
@@ -233,7 +258,11 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
             </section>
           ))}
         </div>
-      </div> : (
+      </div>}
+      {full && loaded.full && (
+        <Sessions board={board} openTask={openTask} owner={tab === 'owner'} />
+      )}
+      {tab === 'notes' && (
         <Suspense fallback={<p className="loading" role="status">Загрузка заметок…</p>}>
           <NotesScreen projectId={id} />
         </Suspense>
@@ -248,14 +277,17 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       )}
       {columnEditor && <ColumnEditor projectId={id} column={columnEditor === 'new' ? undefined : columnEditor} onClose={() => setColumnEditor(undefined)} onSaved={() => { setColumnEditor(undefined); void refresh(); }} />}
       {archiveOpen && <ArchiveDialog projectId={id} onClose={() => setArchiveOpen(false)} onRestore={() => { void refresh(); }} />}
-      {taskEditor && (
+      {taskEditor?.task?.archivedAt != null ? (
+        <ArchivedPreview task={taskEditor.task} onClose={closeTask} onRestore={(taskId) => { void refresh(); void openTask(taskId); }} />
+      ) : taskEditor && (
         <TaskEditor
+          project={board.project}
           key={taskEditor.task?.id ?? taskEditor.columnId}
           initialTask={taskEditor.task}
           initialColumnId={taskEditor.columnId}
           columns={board.columns}
           onChange={() => { void refresh(); }}
-          onClose={() => setTaskEditor(undefined)}
+          onClose={closeTask}
         />
       )}
     </main>
@@ -263,6 +295,36 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
 }
 
 const archiveDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium' });
+
+function ArchivedPreview({ task, onClose, onRestore }: { task: Task; onClose: () => void; onRestore: (id: string) => void }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function restore() {
+    setBusy(true);
+    try {
+      await setTaskArchived(task.id, false);
+      onRestore(task.id);
+    } catch (reason) {
+      setError(errorMessage(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`${task.number} · В архиве`} onClose={onClose}>
+      <div className="archive-content archived-preview">
+        <h3>{task.title}</h3>
+        <p>{task.description}</p>
+        {task.attachments.map((file) => <a key={file.id} href={`/api/attachments/${file.id}`} download={file.filename}>{file.filename}</a>)}
+        <ErrorMessage text={error} />
+        <button className="button secondary" disabled={busy} onClick={() => { void restore(); }}>
+          <ArchiveRestore size={16} /> Восстановить и открыть
+        </button>
+      </div>
+    </Modal>
+  );
+}
 
 function ArchiveDialog({ projectId, onClose, onRestore }: {
   projectId: string;
@@ -308,7 +370,7 @@ function ArchiveDialog({ projectId, onClose, onRestore }: {
               <li key={task.id} className="archive-row">
                 <div>
                   <h3>{task.title}</h3>
-                  <p>{task.columnName} · {archiveDate.format(task.archivedAt)}</p>
+                  <p>{task.number} · {task.columnName} · {archiveDate.format(task.archivedAt)}</p>
                 </div>
                 <button className="button secondary" disabled={Boolean(restoring)} onClick={() => { void restore(task.id); }}>
                   <ArchiveRestore size={16} /> {restoring === task.id ? 'Возвращаю…' : 'Восстановить'}

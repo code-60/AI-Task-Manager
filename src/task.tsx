@@ -3,6 +3,8 @@ import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, 
 import ReactMarkdown from 'react-markdown';
 import { maxTaskTagLength, maxTaskTags, normalizeTaskTags } from '../shared/task-tags';
 import { agentNames, agentStates, errorMessage, exportMarkdown, get, removeAttachment, save, saveTask, setTaskArchived, stopTaskAgent, type Attachment, type Column, type Task } from './api';
+import { Activity, WorkFields, workOf } from './task-work';
+import { VersionConflict, type Board, type Work } from './api';
 import { ErrorMessage, Modal } from './shared';
 
 type PendingFile = { id: string; file: File };
@@ -24,14 +26,20 @@ export function TaskTimestamp({ value, compactLabel }: { value: number | null; c
   );
 }
 
-export function TaskEditor({ initialTask, initialColumnId, columns, onChange, onClose }: {
+export function TaskEditor({ initialTask, initialColumnId, columns, project, onChange, onClose }: {
   initialTask?: Task;
   initialColumnId: string;
   columns: Column[];
+  project: Board['project'];
   onChange: () => void;
   onClose: () => void;
 }) {
   const [task, setTask] = useState(initialTask);
+  const [section, setSection] = useState<'task'|'work'|'log'>('task');
+  const [entry,setEntry] = useState('');
+  const [author,setAuthor] = useState('');
+  const [work,setWork] = useState<Work>(() => workOf(initialTask));
+  const [conflict,setConflict] = useState<Task>();
   const [title, setTitle] = useState(initialTask?.title ?? '');
   const [description, setDescription] = useState(initialTask?.description ?? '');
   const [columnId, setColumnId] = useState(initialColumnId);
@@ -55,28 +63,60 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
   const nextTags = normalizeTaskTags([...tags, tagInput]);
   const tagsChanged = JSON.stringify(nextTags) !== JSON.stringify(task?.tags ?? []);
   const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
-    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged;
+    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged
+    || JSON.stringify(work) !== JSON.stringify(workOf(task));
   const canExport = Boolean(task) && !dirty;
   const taskId = task?.id;
-  const savedColumn = task?.columnId;
   const agentState = task?.agentRun?.state;
 
+
+  function adopt(fresh: Task, keepDraft = false) {
+    if (!keepDraft || title === task?.title) setTitle(fresh.title);
+    if (!keepDraft || description === task?.description) setDescription(fresh.description);
+    if (!keepDraft || columnId === task?.columnId) setColumnId(fresh.columnId);
+    if (!keepDraft || !tagsChanged) {
+      setTags(fresh.tags);
+      setTagInput('');
+    }
+    const updated = workOf(fresh);
+    if (keepDraft) {
+      const prior = workOf(task);
+      for (const key of Object.keys(work) as (keyof Work)[]) {
+        if (JSON.stringify(work[key]) !== JSON.stringify(prior[key])) Object.assign(updated, {[key]:work[key]});
+      }
+    }
+    setWork(updated);
+    setTask(fresh);
+    setConflict(undefined);
+    setError('');
+  }
+
+  function applyActivity(fresh: Task) {
+    if (!dirty || fresh.version === (task?.version ?? 0) + 1) adopt(fresh, dirty);
+    else {
+      setTask((old) => old && {...old, entries:fresh.entries,history:fresh.history});
+      setConflict(fresh);
+    }
+    onChange();
+  }
+
   useEffect(() => {
-    if (!taskId || (agentState !== 'queued' && agentState !== 'running')) return;
+    if (!taskId || busy || conflict) return;
     let current = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void get<Task>(`/tasks/${taskId}`).then((fresh) => {
-        if (!current) return;
-        setTask((previous) => previous && { ...previous, columnId: fresh.columnId, agentRun: fresh.agentRun, updatedAt: fresh.updatedAt });
-        setColumnId((draft) => draft === savedColumn ? fresh.columnId : draft);
+        if (!current || fresh.version === task?.version) return;
+        if (dirty) setConflict(fresh);
+        else adopt(fresh);
       }).catch(() => {});
-    }, 1800);
+    }, 4500);
     return () => { current = false; window.clearInterval(timer); };
-  }, [taskId, savedColumn, agentState]);
+  }, [taskId,task?.version,dirty,busy,conflict]);
 
   function close() {
     if (busy) return;
-    if (!dirty || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
+    if ((!dirty && !entry.trim()) || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
   }
 
   async function runAction(action: () => Promise<void>) {
@@ -88,6 +128,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
       await action();
       return true;
     } catch (reason) {
+      if (reason instanceof VersionConflict) setConflict(reason.task);
       setError(errorMessage(reason));
       return false;
     } finally {
@@ -123,15 +164,12 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
     setSaving(true);
     try {
       await runAction(async () => {
+        if (conflict) throw new VersionConflict(conflict);
         const saved = await saveTask(task?.id, {
-          title, description, columnId, tags: tagsChanged ? nextTags : undefined,
+          title, description, columnId, ...work, author, version:task?.version, tags: tagsChanged ? nextTags : undefined,
         }, pendingFiles.map(({ file }) => file));
-        setTask(saved);
-        setTitle(saved.title);
-        setDescription(saved.description);
-        setColumnId(saved.columnId);
-        setTags(saved.tags);
-        setTagInput('');
+        adopt(saved);
+        if (!task) window.history.replaceState(null,'',`/projects/${project.id}?task=${encodeURIComponent(saved.number)}`);
         setPendingFiles([]);
         setNotice('Задача сохранена.');
         onChange();
@@ -144,7 +182,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
   return (
     <Modal
       wide
-      title={task ? 'Задача' : 'Новая задача'}
+      title={task ? task.number : 'Новая задача'}
       onClose={close}
       actions={task && (
         <button
@@ -190,9 +228,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
               <button type="button" className="button secondary" disabled={busy} onClick={() => {
                 void runAction(async () => {
                   const fresh = await stopTaskAgent(task.id);
-                  setTask(fresh);
-                  setColumnId((draft) => draft === task.columnId ? fresh.columnId : draft);
-                  onChange();
+                  applyActivity(fresh);
                 });
               }}>{task.agentRun.provider === 'mcp' ? 'Снять назначение' : 'Остановить запуск'}</button>
             )}
@@ -203,8 +239,45 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
           {task.agentRun.message && <pre>{task.agentRun.message}</pre>}
         </section>
       )}
+
+      <nav className="task-sections" aria-label="Поля карточки">
+        <button type="button" aria-pressed={section === 'task'} onClick={() => setSection('task')}>Задача</button>
+        <button type="button" aria-pressed={section === 'work'} onClick={() => setSection('work')}>Работа</button>
+        {task && <button type="button" aria-pressed={section === 'log'} onClick={() => setSection('log')}>Лента и история · {task.entries.length}</button>}
+        <label>Автор<input value={author} maxLength={100} placeholder="Имя или сессия" onChange={(e) => setAuthor(e.target.value)} /></label>
+      </nav>
+      {conflict && <div role="alert" className="work-conflict">
+        <strong>Есть новая версия №{conflict.version}. Ваш черновик остаётся в этом окне.</strong>
+        <details><summary>Посмотреть свежие данные</summary>
+          <pre>{[conflict.title, conflict.description, conflict.tags.join(', '),columns.find(c => c.id === conflict.columnId)?.name,
+            conflict.assignee,conflict.now,conflict.next,conflict.state,conflict.wait?.target].join('\n')}</pre>
+        </details>
+        <button className="button secondary" type="button" onClick={() => adopt(conflict,true)}>Перенести мои правки в новую версию</button>
+        <button className="button secondary" type="button" onClick={() => {
+          if (window.confirm('Заменить текст черновика актуальной версией с доски?')) adopt(conflict);
+        }}>Загрузить версию с доски</button>
+      </div>}
       <div className="task-modal-content">
         <form id={formId} className="task-fields" onSubmit={(event) => { void submit(event); }}>
+
+          {section === 'work' && <WorkFields work={work} onChange={setWork} columns={columns} busy={busy} />}
+          {section === 'log' && task && <Activity task={task} busy={busy} text={entry} setText={setEntry}
+            add={() => void runAction(async () => {
+              const fresh = await save<Task>(`/tasks/${task.id}/entries`,'POST',{author,text:entry});
+              applyActivity(fresh);
+              setEntry('');
+            })}
+            mark={(id,obsolete) => void runAction(async () => {
+              applyActivity(await save<Task>(`/tasks/${task.id}/entries/${id}`,'PATCH',{author,obsolete}));
+            })}
+            restore={(old) => {
+              if (description !== task.description && !window.confirm('Заменить черновик описания?')) return;
+              setDescription(old);
+              setSection('task');
+              setView('edit');
+              setNotice('Прежнее описание в черновике. Проверьте и сохраните.');
+            }} />}
+          {section === 'task' && <>
           <label className="task-title-label">
             Название
             <input className="task-title-input" value={title} disabled={busy} maxLength={180} autoFocus required onChange={(event) => setTitle(event.target.value)} />
@@ -260,6 +333,8 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
               a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>,
               img: ({ alt }) => <span>{alt}</span>,
             }}>{description}</ReactMarkdown> : <p>Описание пока пустое.</p>}</div>}
+          {work.state === 'free' && <p className="work-hint">Во вкладке «Работа» можно указать исполнителя и состояние.</p>}
+          </>}
         </form>
 
         <section className="attachments" aria-label="Материалы задачи">
@@ -317,13 +392,13 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
                   {task.attachments.map((item) => (
                     <AttachmentCard key={item.id} file={item} disabled={busy} onCaption={(caption) => runAction(async () => {
                       const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { caption });
-                      setTask({ ...task, attachments: updated.attachments, updatedAt: updated.updatedAt });
+                      applyActivity(updated);
                     })} onRemove={() => {
                       if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
                       void runAction(async () => {
                         await removeAttachment(item.id);
                         const updated = await get<Task>(`/tasks/${task.id}`);
-                        setTask({ ...task, attachments: updated.attachments, updatedAt: updated.updatedAt });
+                        applyActivity(updated);
                         onChange();
                       });
                     }} />
@@ -358,7 +433,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, onChange, on
         </div>
         <div className="form-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={close}>Закрыть карточку</button>
-          <button className="button primary" form={formId} disabled={busy || !dirty || !title.trim()}>
+          <button className="button primary" form={formId} disabled={busy || !dirty || !title.trim() || !!conflict}>
             {saving ? 'Сохраняю…' : 'Сохранить'}
           </button>
         </div>

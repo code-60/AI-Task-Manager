@@ -59,7 +59,22 @@ export interface Attachment {
   caption: string;
 }
 
-export interface TaskSummary {
+export const stateLabels = { free: 'Свободна', doing: 'Делаю', waiting: 'Жду' } as const;
+
+export interface Work {
+  assignee: string;
+  state: keyof typeof stateLabels;
+  now: string;
+  next: string;
+  wait: { type: 'date' | 'person' | 'owner' | 'task' | 'release'; target: string; asked: boolean } | null;
+}
+
+export interface TaskSummary extends Work {
+  number: string;
+  version: number;
+  stateSince: number | null;
+  ready: boolean;
+  ownerPending: boolean;
   id: string;
   title: string;
   tags: string[];
@@ -72,12 +87,33 @@ export interface TaskSummary {
 }
 
 export interface Task extends Omit<TaskSummary, 'attachmentCount' | 'photoId'> {
+  projectId: string;
+  archivedAt: number | null;
+  entries: Entry[];
+  history: Change[];
   description: string;
   attachments: Attachment[];
   agentRun: AgentRun | null;
 }
 
+export interface SearchResult extends TaskSummary { snippet: string }
+export interface Entry {
+  id: string;
+  author: string | null;
+  createdAt: number;
+  text: string;
+  obsolete: number;
+}
+export interface Change {
+  id: string;
+  author: string | null;
+  createdAt: number;
+  action: string;
+  previousDescription: string | null;
+}
+
 export interface ArchivedTask {
+  number: string;
   id: string;
   title: string;
   columnName: string;
@@ -89,10 +125,14 @@ export interface Column {
   name: string;
   done: 0 | 1;
   isPlanning: 0 | 1;
+  total: number;
   tasks: TaskSummary[];
 }
 
 export interface Board {
+  revision: string;
+  assignees: string[];
+  tags: string[];
   project: Omit<Project, 'total' | 'completed'>;
   columns: Column[];
 }
@@ -111,10 +151,19 @@ export interface Note extends NoteSummary {
   attachments: NoteFile[];
 }
 
+export class VersionConflict extends Error {
+  task: Task;
+  constructor(task: Task) {
+    super('Карточку уже изменили. Ваш черновик сохранён в этом окне.');
+    this.task = task;
+  }
+}
+
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(`/api${path}`, init);
   if (!response.ok) {
     const data = await response.json().catch(() => null);
+    if (response.status === 409 && data?.task) throw new VersionConflict(data.task);
     throw new Error(data?.error ?? 'Не удалось связаться с приложением.');
   }
   return response;
@@ -134,7 +183,7 @@ export async function save<T>(path: string, method: 'POST' | 'PATCH', value: obj
 
 export async function saveTask(
   taskId: string | undefined,
-  fields: Pick<Task, 'title' | 'description' | 'columnId'> & { tags?: string[] },
+  fields: Pick<Task, 'title' | 'description' | 'columnId'> & Work & { tags?: string[]; version?: number; author?: string },
   files: File[],
 ): Promise<Task> {
   const path = taskId ? `/tasks/${taskId}` : `/columns/${fields.columnId}/tasks`;

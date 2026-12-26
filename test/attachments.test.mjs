@@ -582,7 +582,9 @@ test('serves and reserves project cards through MCP with notes and original file
     return client;
   }
   const [client, rival] = await Promise.all([connect(), connect()]);
-  assert.equal((await client.listTools()).tools.length, 6);
+  const tools = (await client.listTools()).tools.map((tool) => tool.name);
+  for (const name of ['list_projects','list_tasks','get_task','claim_task','submit_task','read_attachment',
+    'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file']) assert.ok(tools.includes(name));
   const call = (name, args) => client.callTool({ name, arguments: args });
   const payload = (result) => {
     assert.equal(Boolean(result.isError), false, result.content[0]?.text);
@@ -620,4 +622,54 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(completed.columnId, review.id);
   assert.equal(payload(await call('submit_task', report)).task.agent.report, 'Reviewed the image');
   assert.equal((await (await fetch(base + '/tasks/' + task.id)).json()).agentRun.state, 'succeeded');
+
+  const board = {projectId:project.id};
+  const other = payload(await call('create_task', {...board,title:'Parallel',columnId:todo.id,assignee:'Blue'})).task;
+  const ref = {...board,taskId:other.number};
+  assert.equal(payload(await call('claim_task',{...board,session:'Red'})).task,null);
+  assert.equal(payload(await call('get_task',ref)).task.id,other.id);
+  assert.equal(payload(await call('get_task',{...ref,taskId:other.id.slice(0,8)})).task.id,other.id);
+  payload(await call('add_entry',{...ref,text:'Интеграция',author:'Blue'}));
+  assert.equal(payload(await call('search_tasks',{...board,q:'грац'})).tasks[0].id,other.id);
+  const stale = await call('update_task',{...ref,version:other.version,title:'Stale'});
+  assert.equal(stale.isError,true);
+  assert.equal(JSON.parse(stale.content[0].text).status,409);
+  const edited = payload(await call('update_task',{...ref,tags:['draft']})).task;
+  assert.equal(edited.title,other.title);
+  assert.equal(payload(await call('set_task_state',{...ref,state:'doing',now:'Testing'})).task.now,'Testing');
+  assert.equal(payload(await call('move_task',{...ref,columnId:review.name})).task.columnId,review.id);
+  await writeFile(join(source,'check.png'),png);
+  assert.equal(payload(await call('attach_file',{...ref,path:'check.png'})).task.attachments.length,1);
+  assert.ok((await call('attach_file',{...ref,path:join(dataDirectory,'tasks.sqlite')})).isError);
+});
+
+test('parallel PATCH requests preserve data, return conflicts and keep independent entries',async (context) => {
+  const {base,create,columns,project} = await startServer(context);
+  const task = await create('/columns/'+columns[0].id+'/tasks',{title:'First',description:'Original'});
+  const url = base+'/tasks/'+task.number;
+  const patch = (body) => fetch(url,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const changed = await (await patch({title:'Next'})).json();
+  assert.equal(changed.description,'Original');
+  const tagged = await (await patch({tags:['Test']})).json();
+  assert.equal(tagged.title,'Next');
+  const edits = await Promise.all(['A','B'].map((description) => patch({version:tagged.version,description})));
+  assert.deepEqual(edits.map((r)=>r.status).sort(),[200,409]);
+  const fresh = await edits.find((r)=>r.ok).json();
+  assert.deepEqual((await edits.find((r)=>!r.ok).json()).task,fresh);
+  assert.equal(fresh.history[0].previousDescription,'Original');
+  const entries = '/tasks/'+task.id.slice(0,8)+'/entries';
+  await Promise.all([create(entries,{text:'Важная строка'}),create(entries,{author:'C',text:'Second'})]);
+  const saved = await (await fetch(url)).json();
+  assert.equal(saved.entries.length,2);
+  assert.equal(saved.entries.find((e)=>e.text==='Важная строка').author,null);
+  assert.equal(saved.description,fresh.description);
+  const results = await (await fetch(base+'/projects/'+project.id+'/search?tag=Test&q=ВАЖНАЯ')).json();
+  assert.equal(results[0].snippet,'Важная строка');
+  const blocker = await create('/columns/'+columns.at(-1).id+'/tasks',{title:'Blocker'});
+  const waiting = await (await patch({state:'waiting', wait:{type:'task',target:blocker.id}})).json();
+  assert.equal(waiting.ready,true);
+  assert.equal(waiting.wait.target,blocker.number);
+  assert.equal((await (await patch({state:'waiting', wait:{type:'date',target:'2000-02-29'}})).json()).ready,true);
+  assert.equal((await (await patch({state:'waiting',wait:{type:'owner',asked:true}})).json()).ownerPending,true);
+  assert.equal((await (await patch({state:'free'})).json()).wait,null);
 });
