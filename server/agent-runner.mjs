@@ -40,10 +40,11 @@ export async function projectCodeDirectory(value, dataDirectory) {
   }
 }
 
-export async function chooseCodeDirectory() {
+export async function chooseCodeDirectory(forAttachments = false) {
+  const prompt = forAttachments ? 'Выберите папку с материалами для MCP' : 'Выберите папку с кодом';
   try {
     const { stdout } = await exec('/usr/bin/osascript', [
-      '-e', 'POSIX path of (choose folder with prompt "Выберите папку с кодом")',
+      '-e', `POSIX path of (choose folder with prompt "${prompt}")`,
     ], { timeout: 120_000 });
     return stdout.trim();
   } catch (error) {

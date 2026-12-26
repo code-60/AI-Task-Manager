@@ -1,5 +1,5 @@
 import { startBackups, backupStatus } from './backup.mjs';
-import { hashUpload } from './files.mjs';
+import { allowedPathSegments, hashUpload } from './files.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
@@ -97,6 +97,22 @@ async function projectDesignFile(value) {
   throw new RequestError(400, 'Макет недоступен. Выберите файл .fig заново в настройках проекта.');
 }
 
+async function attachmentDirectories(value) {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || !isAbsolute(entry))) {
+    throw new RequestError(400, 'Укажите полные пути к папкам с материалами.');
+  }
+  const folders = new Set();
+  for (const entry of value) {
+    const folder = await projectCodeDirectory(entry, dataPath).catch(() => null);
+    if (!folder || !allowedPathSegments(folder)) {
+      throw new RequestError(400, 'Проверьте папку с материалами «' + entry + '». Выберите доступную папку без скрытых каталогов.');
+    }
+    folders.add(folder);
+  }
+  return [...folders];
+}
+
 async function projectFields(body) {
   const name = readText(body?.name, 'Название проекта', 100, true);
   const description = readText(body?.description, 'Описание проекта', 500);
@@ -106,6 +122,7 @@ async function projectFields(body) {
   const path = body?.codeDirectory === undefined ? body?.agent?.codeDirectory : body.codeDirectory;
   const designFile = await projectDesignFile(body?.designFile);
   return { name, description, color, designFile, agent, reviewers:body?.reviewers,
+    attachmentDirectories: await attachmentDirectories(body?.attachmentDirectories),
     heavyLock:body?.heavyLock, pausedUntil:body?.pausedUntil,autoArchiveDays:body?.autoArchiveDays,codeDirectory: await projectCodeDirectory(path, dataPath) };
 }
 
@@ -132,8 +149,8 @@ api.delete('/projects/:id', (request, response) => {
   removeQueuedFiles();
   response.status(204).end();
 });
-api.post('/project-agent/folder', async (_request, response) => {
-  response.json({ codeDirectory: await chooseCodeDirectory() });
+api.post('/project-agent/folder', async (request, response) => {
+  response.json({ codeDirectory: await chooseCodeDirectory(request.body?.purpose === 'attachments') });
 });
 api.post('/project-design/file', async (_request, response) => {
   try {

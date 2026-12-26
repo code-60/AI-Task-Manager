@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -691,6 +691,42 @@ test('serves and reserves project cards through MCP with notes and original file
   await writeFile(join(source,'check.png'),png);
   assert.equal(payload(await call('attach_file',{...ref,path:'check.png'})).task.attachments.length,1);
   assert.ok((await call('attach_file',{...ref,path:join(dataDirectory,'tasks.sqlite')})).isError);
+  const worktree = join(source,'.claude','worktrees','Blue');
+  const outside = join(dirname(dataDirectory),'shared');
+  await mkdir(worktree,{recursive:true});
+  await mkdir(outside);
+  await writeFile(join(worktree,'preview.png'),png);
+  await writeFile(join(source,'.claude','settings.json'),'{}');
+  await writeFile(join(worktree,'.env'),'');
+  await writeFile(join(outside,'document.pdf'),'example');
+  await writeFile(join(outside,'file.pem'),'');
+  await symlink(join(dataDirectory,'tasks.sqlite'),join(outside,'link'));
+  const attach = (path) => call('attach_file',{...ref,path});
+  const settings = (fields) => fetch(base+'/projects/'+project.id,{
+    method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(fields),
+  });
+  const preview = payload(await attach('.claude/worktrees/Blue/preview.png'));
+  assert.equal(preview.task.attachments.at(-1).filename,'preview.png');
+  assert.ok((await attach('.claude/settings.json')).isError);
+  assert.ok((await attach(join(worktree,'.env'))).isError);
+  const document = join(outside,'document.pdf');
+  assert.ok((await attach(document)).isError);
+  for (const invalid of [[dataDirectory],['relative'],[join(source,'.claude')],[document]]) {
+    assert.equal((await settings({attachmentDirectories:invalid})).status,400);
+  }
+  const allowed = await (await settings({attachmentDirectories:[outside,outside]})).json();
+  assert.deepEqual(allowed.attachmentDirectories,[await realpath(outside)]);
+  const folders = payload(await call('list_projects',{})).projects.find((p) => p.id === project.id);
+  assert.deepEqual(folders.attachmentDirectories, allowed.attachmentDirectories);
+  const preserved = await (await settings({description:'Updated'})).json();
+  assert.deepEqual(preserved.attachmentDirectories,allowed.attachmentDirectories);
+  assert.equal(payload(await attach(document)).task.attachments.at(-1).filename,'document.pdf');
+  assert.ok((await attach(join(outside,'link'))).isError);
+  assert.ok((await attach(join(outside,'file.pem'))).isError);
+  const isolated = await create('/columns/'+(await (await fetch(base+'/projects/'+otherProject.id)).json()).columns[0].id+'/tasks',{title:'Separate'});
+  assert.ok((await call('attach_file',{projectId:otherProject.id,taskId:isolated.id,path:document})).isError);
+  await settings({attachmentDirectories:[]});
+  assert.ok((await attach(document)).isError);
   const hidden = await fetch(base+'/columns/'+planning.id+'/tasks',{
     method:'POST',body:draft({title:'Private',privateFiles:[0]},'internal-image.png')
   });

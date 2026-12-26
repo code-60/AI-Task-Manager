@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { FolderPlus, X } from 'lucide-react';
 import { agentNames, chooseCodeDirectory, chooseDesignFile, colors, errorMessage, removeProject, save, type AgentProvider, type Project, type ProjectFields } from './api';
 import { ErrorMessage, Modal } from './shared';
 
@@ -15,9 +15,10 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [reviewers, setReviewers] = useState(project?.reviewers?.join(', ') ?? '');
   const [provider, setProvider] = useState<AgentProvider | ''>(project?.agent?.provider ?? '');
+  const [folders, setFolders] = useState(project?.attachmentDirectories ?? []);
   const [codeDirectory, setCodeDirectory] = useState(project?.codeDirectory ?? '');
   const [editingDesignPath, setEditingDesignPath] = useState(false);
-  const [picking, setPicking] = useState<'folder' | 'design' | null>(null);
+  const [picking, setPicking] = useState<'folder' | 'design' | 'attachments' | null>(null);
   const locked = busy || picking !== null;
 
   async function submit(event: FormEvent) {
@@ -28,8 +29,10 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     try {
       const agent = provider === (project?.agent?.provider ?? '') ? undefined : provider ? { provider } : null;
       const designFile = draft.designFile?.trim() || null;
+      const paths = folders.map((path) => path.trim()).filter(Boolean);
       const fields = {
         ...draft, reviewers:reviewers.split(/[,\n]/).map((item) => item.trim()).filter(Boolean), agent,
+        attachmentDirectories: JSON.stringify(paths) === JSON.stringify(project?.attachmentDirectories ?? []) ? undefined : paths,
         codeDirectory:codeDirectory === (project?.codeDirectory ?? '') ? undefined : codeDirectory.trim() || null,
         designFile: designFile === project?.designFile ? undefined : designFile,
       };
@@ -42,7 +45,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     }
   }
 
-  async function pickPath(kind: 'folder' | 'design') {
+  async function pickPath(kind: 'folder' | 'design' | 'attachments') {
     if (locked) return;
     setPicking(kind);
     setError('');
@@ -51,8 +54,9 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
         const designFile = await chooseDesignFile();
         if (designFile) setDraft((current) => ({ ...current, designFile }));
       } else {
-        const directory = await chooseCodeDirectory();
-        if (directory) setCodeDirectory(directory);
+        const directory = await chooseCodeDirectory(kind);
+        if (directory && kind === 'attachments') setFolders((items) => [...new Set([...items,directory])]);
+        else if (directory) setCodeDirectory(directory);
       }
     } catch (reason) {
       setError(errorMessage(reason));
@@ -160,6 +164,25 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             </button>
           </div>
           <p>Сохранённая папка связывает доску с проектом в Codex и Claude Code через MCP.</p>
+          <details className="project-schedule attachment-directories">
+            <summary>Папки для вложений MCP · {folders.filter((path) => path.trim()).length}</summary>
+            <p>Файлы проекта и его .claude/worktrees уже доступны. Добавьте папки вне проекта, из которых сессии смогут прикреплять файлы.</p>
+            {folders.map((folder, index) => (
+              <div className="design-file" key={index}>
+                <input placeholder="Абсолютный путь к папке" aria-label={`Папка для вложений ${index + 1}`}
+                  value={folder} title={folder} disabled={locked} autoFocus={!folder}
+                  onChange={(event) => setFolders(folders.map((item,i) => i === index ? event.target.value : item))} />
+                <button type="button" className="icon-button" disabled={locked} title="Убрать из списка" aria-label={`Убрать папку ${index + 1}`}
+                  onClick={() => setFolders(folders.filter((_,i) => i !== index))}><X size={16} /></button>
+              </div>
+            ))}
+            <div className="directory-buttons">
+              <button type="button" className="button secondary" disabled={locked} onClick={() => void pickPath('attachments')}>
+                <FolderPlus size={15} /> {picking === 'attachments' ? 'Выбор…' : 'Добавить папку'}
+              </button>
+              <button type="button" className="button quiet" disabled={locked} onClick={() => setFolders([...folders, ''])}>Ввести путь</button>
+            </div>
+          </details>
           <label>Автозапуск<select value={provider} disabled={locked}
             onChange={(event) => setProvider(event.target.value as AgentProvider | '')}>
             <option value="">Выключен</option>

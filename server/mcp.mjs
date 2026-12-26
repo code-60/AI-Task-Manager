@@ -1,10 +1,10 @@
 import { noteText } from './export.mjs';
 import { planningAction } from './planning.mjs';
-import { hashUpload } from './files.mjs';
+import { attachmentSourceAllowed, hashUpload } from './files.mjs';
 import { randomUUID } from 'node:crypto';
 import { taskSchema, versionSchema } from './work.mjs';
 import { access, readFile, realpath, stat, copyFile, rm } from 'node:fs/promises';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -12,7 +12,7 @@ import * as z from 'zod/v4';
 import { openStore } from './store.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const dataDirectory = resolve(process.env.AI_TASK_DATA_DIR || join(root, '.data'));
+const dataDirectory = await realpath(process.env.AI_TASK_DATA_DIR || join(root, '.data'));
 const database = join(dataDirectory, 'tasks.sqlite');
 await access(database);
 const store = openStore(database);
@@ -237,15 +237,14 @@ server.registerTool('mark_entry', {
 }, (args) => cardResult(store.markEntry(scopedTask(args),args.entryId,args)));
 
 server.registerTool('attach_file', {
-  description:'Attach a regular file from the configured project directory, by absolute or relative path.',
+  description:'Attach a file from the code folder (including .claude/worktrees) or another board-approved folder. Use absolute paths for extra folders.',
   inputSchema:{...taskScope,path:z.string().min(1),author:session,private:z.boolean().optional()},
 }, async (args) => {
   const id = scopedTask(args);
-  const directory = await realpath(store.mcpProject(args.projectId).codeDirectory);
-  const file = await realpath(resolve(directory,args.path));
-  const parts = relative(directory,file).split(sep);
-  if (parts.some((part) => part.startsWith('.')) || /\.(key|pem|p12|pfx)$/i.test(file)) {
-    throw new Error('Выберите обычный файл внутри папки проекта.');
+  const project = store.mcpProject(args.projectId);
+  const file = await realpath(resolve(project.codeDirectory, args.path));
+  if (!attachmentSourceAllowed(project, file, dataDirectory)) {
+    throw new Error('Выберите обычный файл из проекта или разрешённой папки в настройках доски.');
   }
   const info = await stat(file);
   if (!info.isFile() || info.size > 500 * 1024 * 1024) throw new Error('Выберите файл до 500 МБ.');
@@ -255,13 +254,14 @@ server.registerTool('attach_file', {
     '.gif':'image/gif','.mp4':'video/mp4','.mov':'video/quicktime','.mp3':'audio/mpeg','.wav':'audio/wav',
     '.pdf':'application/pdf','.txt':'text/plain'})[extname(filename).toLowerCase()] ?? 'application/octet-stream';
   const destination = join(dataDirectory,'attachments',storedName);
-  await copyFile(file, destination);
   try {
+    await copyFile(file, destination);
     const {size} = await stat(destination);
     if (size > 500 * 1024 * 1024) throw new Error('Выберите файл до 500 МБ.');
     const sha256 = await hashUpload(destination);
-    if (scopedTask(args) !== id || store.mcpProject(args.projectId).codeDirectory !== directory) throw new Error('Папка изменилась.');
-    const saved = store.addAttachments(id,[{filename,mime,storedName,size,sha256,private:args.private}],args.author);
+    if (await realpath(file) !== file) throw new Error('Путь к файлу изменился.');
+    const saved = store.addAttachments(id, [{filename,mime,storedName,size,sha256,private:args.private}],
+      args.author, {projectId:args.projectId, file, dataDirectory});
     return cardResult(saved);
   } catch (error) {
     await rm(destination,{force:true});

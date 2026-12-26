@@ -14,6 +14,7 @@ export type ProjectColor = (typeof colors)[number]['value'];
 export interface ProjectFields {
   name: string;
   reviewers?: string[];
+  attachmentDirectories?: string[];
   autoArchiveDays?: number | null;
   pausedUntil?: string | null;
   heavyLock?: string | null;
@@ -217,8 +218,8 @@ export async function removeProject(id: string) {
   await request(`/projects/${id}`, { method: 'DELETE' });
 }
 
-export async function chooseCodeDirectory(): Promise<string | null> {
-  const result = await save<{ codeDirectory: string | null }>('/project-agent/folder', 'POST', {});
+export async function chooseCodeDirectory(purpose: 'folder' | 'attachments' = 'folder'): Promise<string | null> {
+  const result = await save<{ codeDirectory: string | null }>('/project-agent/folder', 'POST', {purpose});
   return result.codeDirectory;
 }
 

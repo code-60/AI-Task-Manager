@@ -498,6 +498,10 @@ textarea { resize: vertical; }
 .project-path label { grid-column: 1 / -1; }
 .project-path .button { font-size: 13px; }
 .project-path input { min-width: 0; height: 41px; font-size: 13px; }
+.attachment-directories > :not(summary) { margin-top: 9px; }
+.attachment-directories .design-file input { min-width: 0; font-size: 13px; padding-right: 36px; }
+.directory-buttons { display: flex; gap: 5px; flex-wrap: wrap; }
+.directory-buttons .button { font-size: 13px; min-height: 35px; padding: 6px 10px; }
 .design-file { position: relative; }
 .design-file input:not(:placeholder-shown) { padding-right: 36px; }
 .design-file .icon-button { position: absolute; right: 4px; top: 4px; }

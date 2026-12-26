@@ -1,6 +1,22 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, openSync, closeSync, readSync, lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
+
+// Hidden directories remain excluded except for Claude's worktree container.
+export function allowedPathSegments(path) {
+  const parts = path.split(sep);
+  return parts.every((part, i) => !part.startsWith('.') ||
+    (part === '.claude' && parts[i + 1] === 'worktrees'));
+}
+
+export function attachmentSourceAllowed(project, file, dataDirectory) {
+  if (file === dataDirectory || file.startsWith(dataDirectory + sep)) return false;
+  if (/\.(key|pem|p12|pfx)$/i.test(file)) return false;
+  return [project.codeDirectory, ...project.attachmentDirectories].some((root) => {
+    const path = relative(root, file);
+    return path && !isAbsolute(path) && allowedPathSegments(path);
+  });
+}
 
 export async function hashUpload(path) {
   const hash = createHash('sha256');

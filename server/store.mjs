@@ -1,6 +1,6 @@
 import { createPlanning } from './planning.mjs';
 import { dirname, join } from 'node:path';
-import { migrateFiles } from './files.mjs';
+import { attachmentSourceAllowed, migrateFiles } from './files.mjs';
 import { createReviews } from './reviews.mjs';
 import { assignPrefix, nextNumber, migrateWork, filtersMatch, searchCards, historyRow, taskSchema, authorSchema, entrySchema } from './work.mjs';
 import * as z from 'zod/v4';
@@ -176,6 +176,9 @@ export function openStore(filename) {
     if (!projectColumns.has('reviewers')) db.exec("ALTER TABLE projects ADD COLUMN reviewers TEXT NOT NULL DEFAULT '[]'");
     if (!taskColumns.has('figTask')) db.exec("ALTER TABLE tasks ADD COLUMN figTask TEXT NOT NULL DEFAULT ''");
     migrateFiles(db,all,run,fileDirectory);
+    if (!projectColumns.has('attachmentDirectories')) {
+      db.exec("ALTER TABLE projects ADD COLUMN attachmentDirectories TEXT NOT NULL DEFAULT '[]'");
+    }
     if (!projectColumns.has('heavyLock')) db.exec('ALTER TABLE projects ADD COLUMN heavyLock TEXT');
     if (!projectColumns.has('pausedUntil')) db.exec('ALTER TABLE projects ADD COLUMN pausedUntil TEXT');
     if (!projectColumns.has('autoArchiveDays')) db.exec('ALTER TABLE projects ADD COLUMN autoArchiveDays INTEGER');
@@ -223,7 +226,7 @@ export function openStore(filename) {
   }
 
   function projectData(row) {
-    return {...row,reviewers:JSON.parse(row.reviewers)};
+    return { ...row, reviewers: JSON.parse(row.reviewers), attachmentDirectories: JSON.parse(row.attachmentDirectories) };
   }
 
   function setPlanningOptions(id, input) {
@@ -233,9 +236,16 @@ export function openStore(filename) {
       pausedUntil:z.iso.date().nullable(),
       autoArchiveDays:z.int().min(1).max(36500).nullable(),
     }).partial();
-    const fields = {...previous,...parse(schema,input)};
+    const supplied = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
+    const fields = {...previous,...parse(schema,supplied)};
     run('UPDATE projects SET heavyLock=?,pausedUntil=?,autoArchiveDays=? WHERE id=?',
       fields.heavyLock,fields.pausedUntil,fields.autoArchiveDays,id);
+  }
+
+  function setAttachmentDirectories(id, folders) {
+    if (folders === undefined) return;
+    const paths = parse(z.array(z.string().min(1)), folders);
+    run('UPDATE projects SET attachmentDirectories=? WHERE id=?', JSON.stringify(paths), id);
   }
 
   function setReviewers(id, names) {
@@ -612,7 +622,7 @@ export function openStore(filename) {
         GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
     `).map(projectData),
 
-    createProject({ name, description, color, designFile = null, codeDirectory, agent, reviewers, ...planningOptions }) {
+    createProject({ name, description, color, designFile = null, codeDirectory, agent, reviewers, attachmentDirectories, ...planningOptions }) {
       return transaction(() => {
         const id = randomUUID();
         run('INSERT INTO projects (id, name, description, color, createdAt, designFile) VALUES (?, ?, ?, ?, ?, ?)',
@@ -625,18 +635,20 @@ export function openStore(filename) {
         }
         updateProjectSettings(id, codeDirectory, agent);
         setReviewers(id,reviewers);
+        setAttachmentDirectories(id,attachmentDirectories);
         setPlanningOptions(id,planningOptions);
         return projectDetails(id);
       });
     },
 
-    editProject(id, { name, description, color, designFile, codeDirectory, agent, reviewers, ...planningOptions }) {
+    editProject(id, { name, description, color, designFile, codeDirectory, agent, reviewers, attachmentDirectories, ...planningOptions }) {
       return transaction(() => {
         const previous = project(id);
         run('UPDATE projects SET name = ?, description = ?, color = ?, designFile = ? WHERE id = ?',
           name, description, color, designFile === undefined ? previous.designFile : designFile, id);
         updateProjectSettings(id, codeDirectory, agent);
         setReviewers(id,reviewers);
+        setAttachmentDirectories(id,attachmentDirectories);
         setPlanningOptions(id,planningOptions);
         return projectDetails(id);
       });
@@ -864,9 +876,14 @@ export function openStore(filename) {
       });
     },
 
-    addAttachments(taskId, files, author) {
+    addAttachments(taskId, files, author, source) {
       return transaction(() => {
-        activeTask(taskId);
+        if (source) {
+          mcpTask(source.projectId,taskId);
+          if (!attachmentSourceAllowed(mcpProject(source.projectId),source.file,source.dataDirectory)) {
+            throw new RequestError(403,'Изменились разрешённые папки проекта.');
+          }
+        } else activeTask(taskId);
         insertAttachments(taskId, files);
         if (files.length) touchTask(taskId, author, 'Добавлены файлы (' + files.length + ')');
         return taskDetails(taskId);
@@ -995,7 +1012,10 @@ export function openStore(filename) {
       if (!selected) throw new RequestError(404, 'Колонка не найдена.');
       return selected.id;
     },
-    mcpProjects: () => all('SELECT id, name, codeDirectory, pausedUntil FROM projects WHERE codeDirectory IS NOT NULL ORDER BY name'),
+    mcpProjects: () => all(`
+      SELECT id, name, codeDirectory, pausedUntil, attachmentDirectories
+      FROM projects WHERE codeDirectory IS NOT NULL ORDER BY name
+    `).map((row) => ({ ...row, attachmentDirectories: JSON.parse(row.attachmentDirectories) })),
 
     mcpTasks(projectId, page = 1, pageSize = 20) {
       mcpProject(projectId);
