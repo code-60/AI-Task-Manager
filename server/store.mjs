@@ -1098,6 +1098,19 @@ export function openStore(filename) {
       });
     },
 
+    recoverMcpClaim(projectId, taskId, session) {
+      const claim = get(`
+        SELECT j.id AS claimId FROM agent_runs j
+        JOIN tasks t ON t.id=j.taskId JOIN columns c ON c.id=t.columnId
+        JOIN projects p ON p.id=c.projectId
+        WHERE p.id=? AND p.codeDirectory IS NOT NULL AND t.id=? AND t.archivedAt IS NULL
+          AND j.provider='mcp' AND j.state='running' AND j.session=? AND j.session<>''
+          AND t.assignee=j.session
+      `, projectId, taskId, session);
+      if (!claim) throw new RequestError(409, 'У этой сессии нет действующего назначения на карточку.');
+      return {claimId:claim.claimId};
+    },
+
     finishMcpTask(projectId, taskId, claimId, outcome, message) {
       return transaction(() => {
         mcpProject(projectId);

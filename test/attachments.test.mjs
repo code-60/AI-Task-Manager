@@ -583,7 +583,7 @@ test('serves and reserves project cards through MCP with notes and original file
   }
   const [client, rival] = await Promise.all([connect(), connect()]);
   const tools = (await client.listTools()).tools.map((tool) => tool.name);
-  for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','submit_task','read_attachment',
+  for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','recover_claim','submit_task','read_attachment',
     'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file','review_task']) assert.ok(tools.includes(name));
   const call = (name, args) => client.callTool({ name, arguments: args });
   const payload = (result) => {
@@ -646,6 +646,7 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(claimed.task.columnId, working.id);
   assert.equal(claimed.task.agent.provider, 'mcp');
   assert.deepEqual(claimed.notes,view.notes);
+  assert.ok((await call('recover_claim',{...scope,session:'Blue'})).isError);
   assert.ok((await call('submit_task', { ...scope, claimId: randomUUID(), outcome: 'review', report: 'Wrong claim' })).isError);
   const report = { ...scope, claimId: claimed.claimId, outcome: 'review', report: 'Reviewed the image' };
   const completed = receipt(await call('submit_task', report)).task;
@@ -673,7 +674,22 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(unchanged.agent,null);
   const owned = payload(await call('claim_task',{...ref,session:'Blue'}));
   assert.equal(owned.task.assignee,'Blue');
-  receipt(await call('submit_task',{...ref,claimId:owned.claimId,report:'Released',outcome:'release'}));
+  const active = {...ref,session:'Blue'};
+  for (const args of [ref,{...ref,session:' '},{...ref,session:'Red'},{...active,projectId:otherProject.id}]) {
+    const denied = await call('recover_claim',args);
+    assert.ok(denied.isError);
+    assert.ok(!denied.content[0].text.includes(owned.claimId));
+  }
+  const reconnected = await connect();
+  const existing = payload(await reconnected.callTool({name:'recover_claim',arguments:active}));
+  assert.deepEqual(existing,{claimId:owned.claimId});
+  assert.deepEqual(payload(await call('recover_claim',active)),existing);
+  const stillActive = await card(ref);
+  assert.equal(stillActive.version,owned.task.version);
+  assert.equal(stillActive.entries.length,0);
+  assert.ok(!JSON.stringify(stillActive).includes(owned.claimId));
+  receipt(await call('submit_task',{...ref,claimId:existing.claimId,report:'Released',outcome:'release'}));
+  assert.ok((await call('recover_claim',active)).isError);
   assert.equal(payload(await call('get_task',ref)).task.id,other.id);
   assert.equal(payload(await call('get_task',{...ref,taskId:other.id.slice(0,8)})).task.id,other.id);
   const logged = receipt(await call('add_entry',{...ref,text:'Интеграция'+'x'.repeat(19000),author:'Blue'}));

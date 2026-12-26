@@ -171,6 +171,23 @@ test('project pause, assignment, wait state and start date are respected for ses
   assert.equal(current.wait.target,'QA');
 });
 
+test('claim recovery requires the active MCP session and its current assignment on this board', (t) => {
+  const {store,id,root,other} = fixture(t);
+  for (const projectId of [id,other]) store.editProject(projectId,{...store.project(projectId),codeDirectory:root});
+  const todo = store.board(id).columns.find((item) => item.name === 'К выполнению');
+  const task = store.createTask(todo.id,{title:'Recover'});
+  const {claimId} = store.claimMcpTask(id,task.id,'Blue');
+  const recover = (name) => store.recoverMcpClaim(id,task.id,name);
+  assert.deepEqual(recover('Blue'),{claimId});
+  assert.throws(() => store.recoverMcpClaim(other,task.id,'Blue'),{status:409});
+  store.editTask(task.id,{assignee:'Red'});
+  assert.throws(() => recover('Red'),{status:409});
+  assert.throws(() => recover('Blue'),{status:409});
+  store.editTask(task.id,{assignee:'Blue'});
+  store.finishMcpTask(id,task.id,claimId,'review','Complete');
+  assert.throws(() => recover('Blue'),{status:409});
+});
+
 test('legacy readers see only shared files and cannot claim another session’s card', (t) => {
   const {store,db,id,root} = fixture(t);
   const todo = store.board(id).columns.find((item) => item.name === 'К выполнению');
