@@ -584,7 +584,7 @@ test('serves and reserves project cards through MCP with notes and original file
   const [client, rival] = await Promise.all([connect(), connect()]);
   const tools = (await client.listTools()).tools.map((tool) => tool.name);
   for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','submit_task','read_attachment',
-    'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file']) assert.ok(tools.includes(name));
+    'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file','review_task']) assert.ok(tools.includes(name));
   const call = (name, args) => client.callTool({ name, arguments: args });
   const payload = (result) => {
     assert.equal(Boolean(result.isError), false, result.content[0]?.text);
@@ -727,6 +727,28 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.ok((await call('attach_file',{projectId:otherProject.id,taskId:isolated.id,path:document})).isError);
   await settings({attachmentDirectories:[]});
   assert.ok((await attach(document)).isError);
+  const current = payload(await call('get_card',scope)).task;
+  const decision = {...scope,taskId:current.number,version:current.version,action:'accept',author:'QA',reason:'Image verified'};
+  assert.ok((await call('review_task',decision)).isError);
+  assert.ok((await settings({reviewers:['QA']})).ok);
+  for (const fields of [{author:'Other'},{reason:' '},{version:undefined},{action:'answer'},{projectId:otherProject.id}]) {
+    assert.ok((await call('review_task',{...decision,...fields})).isError);
+  }
+  const accepted = payload(await call('review_task',decision)).task;
+  assert.equal(accepted.review.decisions.at(-1).result,'accepted');
+  assert.equal(accepted.review.decisions.at(-1).author,'QA');
+  assert.equal(accepted.columnId,review.id);
+  const revise = {...decision,action:'return',reason:'Check size'};
+  const conflict = await call('review_task',revise);
+  assert.ok(conflict.isError);
+  assert.equal(JSON.parse(conflict.content[0].text).status,409);
+  const returned = payload(await call('review_task',{...revise,version:accepted.version})).task;
+  assert.ok(returned.review.decisions[0].supersededAt);
+  assert.equal(returned.review.decisions.at(-1).result,'returned');
+  assert.equal(returned.review.decisions.at(-1).reason,revise.reason);
+  assert.ok((await settings({reviewers:[]})).ok);
+  assert.ok((await call('review_task',{...decision,version:returned.version})).isError);
+
   const hidden = await fetch(base+'/columns/'+planning.id+'/tasks',{
     method:'POST',body:draft({title:'Private',privateFiles:[0]},'internal-image.png')
   });

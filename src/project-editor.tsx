@@ -153,7 +153,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
         <label>Кто может принимать задачи
           <input value={reviewers} placeholder="Имена через запятую" onChange={(e) => setReviewers(e.target.value)} />
         </label>
-        <p className="work-hint">Список ограничивает приёмку на доске. Локальный API не проверяет личность.</p>
+        <p className="work-hint">Список действует на доске и в MCP. Проверяется указанное имя, личность не подтверждается.</p>
         <div className="agent-settings">
           <div className="project-path">
             <label htmlFor="code-directory">Папка проекта</label>

@@ -86,8 +86,9 @@ test('decisions require a reviewer, a reason and a precise target, with permanen
   store.editTask(id, { review: { commit } });
   assert.throws(() => store.reviewAction(id, { ...accept, author: 'Other' }), { status: 403 });
   assert.throws(() => store.reviewAction(id, { ...accept, action: 'return', reason: ' ' }), { status: 400 });
-  assert.throws(() => store.reviewAction(id, accept, true), { status: 403 });
-  const accepted = store.reviewAction(id, accept);
+  assert.throws(() => store.reviewAction(id, { ...accept, author: 'Other' }, true), { status: 403 });
+  assert.throws(() => store.reviewAction(id, { action: 'install', author: 'QA' }, true), { status: 403 });
+  const accepted = store.reviewAction(id, accept, true);
   assert.equal(accepted.review.decisions[0].commit, commit);
   assert.equal(accepted.review.decisions[0].supersededAt, null);
   store.editTask(id, { review: { commit: 'b'.repeat(40) } });
