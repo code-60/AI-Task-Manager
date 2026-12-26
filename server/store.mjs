@@ -201,6 +201,14 @@ export function openStore(filename) {
       ) BEGIN
         SELECT RAISE(ABORT, 'Карточка назначена другой сессии.');
       END;
+      -- HTTP, background workers and open stdio clients all move tasks via columnId.
+      CREATE TRIGGER IF NOT EXISTS free_on_handoff AFTER UPDATE OF columnId ON tasks
+      WHEN OLD.columnId<>NEW.columnId AND NEW.state<>'free' AND EXISTS (
+        SELECT 1 FROM columns WHERE id=NEW.columnId AND (done=1 OR name IN ('На проверке','Готово'))
+      ) BEGIN
+        UPDATE tasks SET state='free', wait=NULL, stateSince=CAST(unixepoch('subsec')*1000 AS INTEGER)
+        WHERE id=NEW.id;
+      END;
       CREATE TRIGGER IF NOT EXISTS legacy_version AFTER UPDATE OF updatedAt ON tasks
       WHEN NEW.version=OLD.version AND NEW.updatedAt IS NOT OLD.updatedAt BEGIN
         UPDATE tasks SET version=version+1 WHERE id=NEW.id;

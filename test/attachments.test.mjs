@@ -678,7 +678,16 @@ test('serves and reserves project cards through MCP with notes and original file
   const edited = payload(await call('update_task',{...ref,tags:['draft']})).task;
   assert.equal(edited.title,other.title);
   assert.equal(payload(await call('set_task_state',{...ref,state:'doing',now:'Testing'})).task.now,'Testing');
-  assert.equal(payload(await call('move_task',{...ref,columnId:review.name})).task.columnId,review.id);
+  const moved = payload(await call('move_task',{...ref,columnId:review.name})).task;
+  assert.equal(moved.columnId,review.id);
+  assert.equal(moved.state,'free');
+  assert.equal(moved.assignee,'Blue');
+  assert.equal(moved.now,'Testing');
+  const resumed = payload(await call('update_task',{...ref,columnId:working.id,state:'doing'})).task;
+  const done = payload(await call('move_task',{...ref,columnId:columns.at(-1).id,version:resumed.version})).task;
+  assert.equal(done.state,'free');
+  assert.equal(done.version,resumed.version+1);
+  assert.equal(done.assignee,'Blue');
   await writeFile(join(source,'check.png'),png);
   assert.equal(payload(await call('attach_file',{...ref,path:'check.png'})).task.attachments.length,1);
   assert.ok((await call('attach_file',{...ref,path:join(dataDirectory,'tasks.sqlite')})).isError);

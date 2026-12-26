@@ -214,7 +214,12 @@ export function Sessions({ board, openTask, owner }: { board: Board; openTask: O
     return () => window.clearInterval(timer);
   }, []);
 
-  const tasks = board.columns.filter((column) => owner || !column.done).flatMap((column) => column.tasks);
+  const tasks = board.columns.flatMap((column) => {
+    if (owner) return column.tasks;
+    if (column.done || column.name === 'Готово') return [];
+    if (column.name === 'На проверке') return column.tasks.filter((task) => task.state !== 'free');
+    return column.tasks;
+  });
   const columns = new Map(board.columns.map((column) => [column.id, column.name]));
   const queueItem = (task: TaskSummary) => (
     <QueueItem key={task.id} task={task} openTask={openTask} column={columns.get(task.columnId)!} owner={owner} />

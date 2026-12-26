@@ -196,3 +196,20 @@ test('legacy readers see only shared files and cannot claim another session’s 
     legacy.close();
   }
 });
+
+test('moving to review or a done column frees the card without losing assignment or progress', (t) => {
+  const {store,id} = fixture(t);
+  const [,,working,review,done] = store.board(id).columns;
+  const task = store.createTask(working.id,{title:'Handoff',state:'doing',assignee:'Blue',now:'Testing'});
+  const sent = store.moveTask(task.id,review.id,null);
+  assert.equal(sent.state,'free');
+  assert.equal(sent.assignee,'Blue');
+  assert.equal(sent.now,'Testing');
+  assert.ok(sent.stateSince >= task.stateSince);
+  const waiting = store.editTask(task.id,{state:'waiting',wait:{type:'owner'}});
+  assert.equal(store.moveTask(task.id,review.id,null).state,'waiting');
+  const finished = store.moveTask(task.id,done.id,null,{version:waiting.version});
+  assert.equal(finished.state,'free');
+  assert.equal(finished.wait,null);
+  assert.equal(finished.ownerPending,false);
+});
