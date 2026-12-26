@@ -131,3 +131,8 @@
   .board-page .open-design { margin-left: 0; }
   .board-page .column-tasks { max-height: 55dvh; }
 }
+@media (min-width: 1280px) {
+  .board-page .board { width:100%; grid-auto-columns:minmax(217px, 1fr); }
+  .board-page .column { width:100%; min-width:0; }
+  .board-page .board:has(.column:only-child) { max-width:340px; min-width:0; }
+}

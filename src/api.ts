@@ -14,6 +14,9 @@ export type ProjectColor = (typeof colors)[number]['value'];
 export interface ProjectFields {
   name: string;
   reviewers?: string[];
+  autoArchiveDays?: number | null;
+  pausedUntil?: string | null;
+  heavyLock?: string | null;
   description: string;
   color: ProjectColor;
   codeDirectory?: string | null;
@@ -65,7 +68,11 @@ export interface Attachment {
 
 export const stateLabels = { free: 'Свободна', doing: 'Делаю', waiting: 'Жду' } as const;
 
+export const priorityLabels = {low:'Низкая',normal:'Обычная',high:'Высокая',urgent:'Срочно'};
 export interface Work {
+  priority: keyof typeof priorityLabels;
+  notBefore: string | null;
+  figTask: string;
   assignee: string;
   state: keyof typeof stateLabels;
   now: string;
@@ -94,7 +101,7 @@ export interface Task extends Omit<TaskSummary, 'attachmentCount' | 'photoId'> {
   projectId: string;
   archivedAt: number | null;
   review: ReviewData;
-  figTask: string;
+  idea: {id:string;title:string} | null;
   entries: Entry[];
   history: Change[];
   description: string;
@@ -202,8 +209,8 @@ export async function saveTask(
   return (await request(path, { method, body })).json();
 }
 
-export async function removeAttachment(id: string) {
-  await request(`/attachments/${id}`, { method: 'DELETE' });
+export async function removeAttachment(id: string, version: number, author: string) {
+  await request(`/attachments/${id}`, { method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({version,author}) });
 }
 
 export async function removeProject(id: string) {
@@ -250,11 +257,11 @@ export async function removeNote(projectId: string, id: string) {
   await request(`/projects/${projectId}/notes/${id}`, { method: 'DELETE' });
 }
 
-export async function setTaskArchived(id: string, archived: boolean) {
+export async function setTaskArchived(id: string, archived: boolean, version?:number, author?:string) {
   await request(`/tasks/${id}/archive`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ archived }),
+    body: JSON.stringify({ archived,version,author }),
   });
 }
 

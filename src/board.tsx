@@ -6,13 +6,14 @@ import { ErrorMessage, Modal, ProjectGlyph } from './shared';
 import { TaskEditor } from './task';
 import { BoardTools, CardContent, CopyLink, emptyFilters, filterQuery, Sessions } from './board-work';
 
+const Planning = lazy(() => import('./planning'));
 const NotesScreen = lazy(() => import('./notes'));
 const donePage = 40;
-type ProjectTab = 'tasks' | 'notes' | 'sessions' | 'owner';
+type ProjectTab = 'tasks' | 'notes' | 'sessions' | 'owner' | 'ideas' | 'resources';
 
 function projectTab(): ProjectTab {
   const tab = new URLSearchParams(window.location.search).get('tab');
-  return tab === 'notes' || tab === 'sessions' || tab === 'owner' ? tab : 'tasks';
+  return tab === 'notes' || tab === 'ideas' || tab === 'resources' || tab === 'sessions' || tab === 'owner' ? tab : 'tasks';
 }
 
 function taskAddress(number?: string) {
@@ -191,13 +192,17 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
         <a href={`/projects/${id}?tab=notes`} aria-current={tab === 'notes' ? 'page' : undefined} onClick={(event) => switchTab(event, 'notes')}>Notes</a>
         <a href={`/projects/${id}?tab=sessions`} aria-current={tab === 'sessions' ? 'page' : undefined} onClick={(event) => switchTab(event, 'sessions')}>Кто чем занят</a>
         <a href={`/projects/${id}?tab=owner`} aria-current={tab === 'owner' ? 'page' : undefined} onClick={(event) => switchTab(event, 'owner')}>Ждёт владельца</a>
+        <a href={`/projects/${id}?tab=ideas`} aria-current={tab === 'ideas' ? 'page' : undefined} onClick={(event) => switchTab(event, 'ideas')}>Идеи</a>
+        <a href={`/projects/${id}?tab=resources`} aria-current={tab === 'resources' ? 'page' : undefined} onClick={(event) => switchTab(event, 'resources')}>Ресурсы</a>
         {board.project.designFile && (
-          <button className="open-design" title={`OpenPencil · ${board.project.designFile}`}
+          <button className="open-design" title={`FigEditAI · ${board.project.designFile}`}
             disabled={openingDesign} onClick={() => { void openDesign(); }}>
             {openingDesign ? 'Открываю…' : 'Открыть макет'} <ArrowUpRight size={16} aria-hidden="true" />
           </button>
         )}
       </nav>
+      {board.project.pausedUntil && new Date(board.project.pausedUntil+'T00:00:00').getTime() > Date.now() &&
+        <p className="board-pause">Работа на паузе до {board.project.pausedUntil.split('-').reverse().join('.')}</p>}
       <ErrorMessage text={error} />
       <ErrorMessage text={loadingError} />
       {tab === 'tasks' && (
@@ -261,6 +266,11 @@ export function BoardScreen({ id, onProjectDeleted }: { id: string; onProjectDel
       </div>}
       {full && loaded.full && (
         <Sessions board={board} openTask={openTask} owner={tab === 'owner'} />
+      )}
+      {(tab === 'ideas' || tab === 'resources') && (
+        <Suspense fallback={<p className="loading">Загрузка…</p>}>
+          <Planning projectId={id} tab={tab} onOpenTask={openTask} onChange={refresh} />
+        </Suspense>
       )}
       {tab === 'notes' && (
         <Suspense fallback={<p className="loading" role="status">Загрузка заметок…</p>}>

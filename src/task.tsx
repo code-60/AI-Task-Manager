@@ -1,3 +1,4 @@
+import { mergeChecks } from '../shared/merge';
 import { Reviews } from './reviews';
 import { emptyReview, type ReviewData } from '../shared/reviews';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
@@ -39,6 +40,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   const [task, setTask] = useState(initialTask);
   const [section, setSection] = useState<'task'|'work'|'log'|'review'>('task');
   const [review,setReview] = useState<ReviewData>(initialTask?.review ?? emptyReview);
+  const [captionDrafts,setCaptionDrafts] = useState<Record<string,string>>({});
   const [reviewDraft,setReviewDraft] = useState(false);
   const reviewChanged = JSON.stringify(review) !== JSON.stringify(task?.review ?? emptyReview);
   const [entry,setEntry] = useState('');
@@ -70,12 +72,28 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
     || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged || reviewChanged
     || JSON.stringify(work) !== JSON.stringify(workOf(task));
-  const canExport = Boolean(task) && !dirty;
+  const hasDraft = dirty || !!entry.trim() || reviewDraft || Object.keys(captionDrafts).length > 0;
+  const canExport = Boolean(task) && !hasDraft;
   const taskId = task?.id;
   const agentState = task?.agentRun?.state;
 
 
   function adopt(fresh: Task, keepDraft = false) {
+    const checks = keepDraft && task && reviewChanged
+      ? mergeChecks(task.review.checks,review.checks,fresh.review.checks) : undefined;
+    if (keepDraft && conflict && task) {
+      const overlaps = (base:unknown,draft:unknown,newValue:unknown) => {
+        const [a,b,c] = [base,draft,newValue].map((x) => JSON.stringify(x));
+        return a !== b && a !== c && b !== c;
+      };
+      const collision = checks?.conflict || overlaps(task.title,title,fresh.title)
+        || overlaps(task.description,description,fresh.description)
+        || overlaps(task.tags,nextTags,fresh.tags) || overlaps(task.columnId,columnId,fresh.columnId)
+        || (Object.keys(work) as (keyof Work)[]).some((key) => overlaps(task[key],work[key],fresh[key]))
+        || (Object.keys(review) as (keyof ReviewData)[]).some((key) =>
+          key !== 'checks' && overlaps(task.review[key],review[key],fresh.review[key]));
+      if (collision && !window.confirm('Одни и те же поля изменились с обеих сторон. Перенести ваши значения для спорных полей в черновик?')) return;
+    }
     if (!keepDraft || title === task?.title) setTitle(fresh.title);
     if (!keepDraft || description === task?.description) setDescription(fresh.description);
     if (!keepDraft || columnId === task?.columnId) setColumnId(fresh.columnId);
@@ -97,6 +115,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       for (const key of Object.keys(review) as (keyof ReviewData)[]) {
         if (JSON.stringify(review[key]) !== JSON.stringify(task?.review[key])) Object.assign(merged, {[key]:review[key]});
       }
+      if (checks) merged.checks = checks.merged;
       setReview(merged);
     }
     setTask(fresh);
@@ -105,7 +124,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   }
 
   function applyActivity(fresh: Task) {
-    if (!dirty || fresh.version === (task?.version ?? 0) + 1) adopt(fresh, dirty);
+    if (!hasDraft || fresh.version === (task?.version ?? 0) + 1) adopt(fresh, dirty);
     else {
       setTask((old) => old && {...old, entries:fresh.entries,history:fresh.history});
       setConflict(fresh);
@@ -120,16 +139,16 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       if (document.hidden) return;
       void get<Task>(`/tasks/${taskId}`).then((fresh) => {
         if (!current || fresh.version === task?.version) return;
-        if (dirty) setConflict(fresh);
+        if (hasDraft) setConflict(fresh);
         else adopt(fresh);
       }).catch(() => {});
     }, 4500);
     return () => { current = false; window.clearInterval(timer); };
-  }, [taskId,task?.version,dirty,busy,conflict]);
+  }, [taskId,task?.version,hasDraft,busy,conflict]);
 
   function close() {
     if (busy) return;
-    if ((!dirty && !entry.trim() && !reviewDraft) || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
+    if (!hasDraft || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
   }
 
   async function runAction(action: () => Promise<void>) {
@@ -163,6 +182,14 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       return;
     }
     setPendingFiles([...pendingFiles, ...files.map((file) => ({ id: crypto.randomUUID(), file }))]);
+  }
+
+  function applyTemplate(kind: 'release'|'bug') {
+    const text = kind === 'bug' ? '## Шаги\n\n## Ожидалось\n\n## Получилось\n\n## Версия\n\n' :
+      '## Изменения\n\n## Установка\n\n## Возврат к прошлой версии\n\n';
+    setDescription((value) => value.trim() ? value + '\n\n' + text : text);
+    setReview({...review,kind});
+    setNotice(kind === 'release' ? 'Поля выпуска доступны в «Проверке и вопросах».' : 'Добавьте шаги и снимок ошибки.');
   }
 
   function addTag() {
@@ -304,6 +331,12 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
               setNotice('Прежнее описание в черновике. Проверьте и сохраните.');
             }} />}
           {section === 'task' && <>
+          {!task && <div className="task-templates"><span>Шаблоны</span>
+            <button type="button" className="work-link" disabled={busy || review.kind === 'bug'} onClick={() => applyTemplate('bug')}>Ошибка</button>
+            <button type="button" className="work-link" disabled={busy || review.kind === 'release'} onClick={() => applyTemplate('release')}>Выпуск</button>
+          </div>}
+          {task?.idea && <a className="work-link" href={`/projects/${project.id}?tab=ideas&idea=${task.idea.id}`}
+            target="_blank" rel="noreferrer">Из идеи «{task.idea.title}»</a>}
           <label className="task-title-label">
             Название
             <input className="task-title-input" value={title} disabled={busy} maxLength={180} autoFocus required onChange={(event) => setTitle(event.target.value)} />
@@ -419,17 +452,31 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
           )}
           {task && (
             <section className="attachment-section" aria-label="Сохранённые файлы">
+              {Object.entries(captionDrafts).filter(([id]) => !task.attachments.some((f) => f.id === id)).map(([id,text]) =>
+                <div className="work-log" key={id}>Файл удалён другой сессией. Ваша подпись<p>{text}</p>
+                  <button type="button" className="work-link" onClick={() => setCaptionDrafts((all) => {
+                    const next = {...all};
+                    delete next[id];
+                    return next;
+                  })}>Закрыть черновик подписи</button>
+                </div>)}
               <h4>Сохранённые файлы <span>{task.attachments.length}</span></h4>
               {task.attachments.length ? (
                 <div className="attachment-list">
                   {task.attachments.map((item) => (
-                    <AttachmentCard key={item.id} file={item} disabled={busy} onEdit={(fields) => runAction(async () => {
+                    <AttachmentCard key={item.id} file={item} disabled={busy} draft={captionDrafts[item.id]}
+                      onDraft={(value) => setCaptionDrafts((all) => {
+                        const next = {...all};
+                        if (value === undefined) delete next[item.id];
+                        else next[item.id] = value;
+                        return next;
+                      })} onEdit={(fields) => runAction(async () => {
                       const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { ...fields,author,version:task.version });
                       applyActivity(updated);
                     })} onRemove={() => {
                       if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
                       void runAction(async () => {
-                        await removeAttachment(item.id);
+                        await removeAttachment(item.id,task.version,author);
                         const updated = await get<Task>(`/tasks/${task.id}`);
                         applyActivity(updated);
                         onChange();
@@ -447,11 +494,11 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
           <button
             type="button"
             className="button quiet"
-            disabled={busy || dirty}
-            title={dirty ? 'Сохраните изменения перед архивированием' : undefined}
+            disabled={busy || hasDraft || !!conflict}
+            title={hasDraft ? 'Сохраните изменения перед архивированием' : undefined}
             onClick={() => {
               void runAction(async () => {
-                await setTaskArchived(task.id, true);
+                await setTaskArchived(task.id, true,task.version,author);
                 onChange();
                 onClose();
               });
@@ -475,14 +522,16 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   );
 }
 
-function AttachmentCard({ file, disabled, onEdit, onRemove }: {
+function AttachmentCard({ file, disabled, onEdit, onRemove, draft, onDraft }: {
+  draft?:string;
+  onDraft:(value?:string)=>void;
   file: Attachment;
   disabled: boolean;
   onEdit: (fields: {caption?:string;private?:boolean}) => Promise<boolean>;
   onRemove: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [caption, setCaption] = useState(file.caption);
+  const editing = draft !== undefined;
+  const caption = draft ?? file.caption;
   const [previewError, setPreviewError] = useState(false);
   const url = `/api/attachments/${file.id}`;
   const image = file.mime.startsWith('image/');
@@ -492,7 +541,7 @@ function AttachmentCard({ file, disabled, onEdit, onRemove }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!disabled && await onEdit({caption})) setEditing(false);
+    if (!disabled && await onEdit({caption})) onDraft();
   }
 
   return (
@@ -508,8 +557,8 @@ function AttachmentCard({ file, disabled, onEdit, onRemove }: {
         <div className="attachment-title">
           <span title={file.filename}>{file.filename}</span>
           <a className="icon-button" href={`${url}?download=1`} aria-label={`Скачать ${file.filename}`}><Download size={15} /></a>
-          <button className="icon-button" type="button" disabled={disabled} aria-label={`Подпись к файлу ${file.filename}`} onClick={() => { setCaption(file.caption); setEditing(true); }}><Pencil size={14} /></button>
-          <button className="icon-button danger" type="button" disabled={disabled} aria-label={`Удалить ${file.filename}`} onClick={onRemove}><Trash2 size={15} /></button>
+          <button className="icon-button" type="button" disabled={disabled} aria-label={`Подпись к файлу ${file.filename}`} onClick={() => { if (!editing) onDraft(file.caption); }}><Pencil size={14} /></button>
+          <button className="icon-button danger" type="button" disabled={disabled || editing} aria-label={`Удалить ${file.filename}`} onClick={onRemove}><Trash2 size={15} /></button>
         </div>
         <label className="work-check private-check">
           <input type="checkbox" disabled={disabled} checked={file.private}
@@ -520,8 +569,9 @@ function AttachmentCard({ file, disabled, onEdit, onRemove }: {
         {previewError && <p>Оригинал доступен для скачивания.</p>}
         {editing ? (
           <form className="caption-form" onSubmit={(event) => { void submit(event); }}>
-            <input value={caption} maxLength={500} autoFocus onChange={(event) => setCaption(event.target.value)} aria-label="Подпись к вложению" />
+            <input value={caption} maxLength={500} autoFocus onChange={(event) => onDraft(event.target.value)} aria-label="Подпись к вложению" />
             <button className="button secondary" disabled={disabled}>Сохранить</button>
+            <button type="button" className="icon-button" aria-label="Отменить подпись" onClick={() => onDraft()}><X size={14}/></button>
           </form>
         ) : file.caption && <p>{file.caption}</p>}
       </div>

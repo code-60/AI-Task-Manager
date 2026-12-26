@@ -150,3 +150,28 @@ test('failed checks create a planning bug with an independent restricted screens
   assert.deepEqual(readFileSync(join(uploads, copy.storedName)), readFileSync(join(uploads, source.storedName)));
   assert.throws(() => store.reviewAction(original.id, action), { status: 409 });
 });
+
+test('three-way check merge preserves independent additions, edits and deletions', async () => {
+  const {mergeChecks} = await import('../shared/merge.ts');
+  const a = {id:'1',text:'A',reason:''};
+  const b = {id:'2',text:'B'};
+  const c = {id:'3',text:'C'};
+  const d = {id:'4',text:'D'};
+  const result = mergeChecks([a,b],[{...a,text:'Updated'},c],[{...a,reason:'Passed'},b,d]);
+  assert.equal(result.conflict,false);
+  assert.deepEqual(result.merged,[{id:'1',text:'Updated',reason:'Passed'},d,c]);
+  assert.equal(mergeChecks([a],[{...a,text:'Draft'}],[{...a,text:'Remote'}]).conflict,true);
+  assert.equal(mergeChecks([a],[],[{...a,text:'Remote'}]).conflict,true);
+});
+
+test('a changed original invalidates the accepted checksum even without an upload', (context) => {
+  const {store,create,image,uploads} = fixture(context);
+  const file = image();
+  const task = create({},[file]);
+  const body = {action:'accept',author:'QA',reason:'Confirmed'};
+  store.reviewAction(task.id,body);
+  assert.equal(store.taskDetails(task.id).review.decisions[0].supersededAt,null);
+  writeFileSync(join(uploads,file.storedName),'x'.repeat(file.size));
+  assert.ok(store.taskDetails(task.id).review.decisions[0].supersededAt);
+  assert.throws(() => store.reviewAction(task.id,body),{status:409});
+});

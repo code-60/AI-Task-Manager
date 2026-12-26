@@ -1,10 +1,10 @@
 import { useId } from 'react';
-import { stateLabels, type Column, type Task, type Work } from './api';
+import { priorityLabels, stateLabels, type Column, type Task, type Work } from './api';
 import './task-work.css';
 
 export function workOf(task?: Task): Work {
-  const { assignee = '', state = 'free', now = '', next = '', wait = null } = task ?? {};
-  return { assignee, state, now, next, wait };
+  const { priority = 'normal', notBefore = null, figTask = '', assignee = '', state = 'free', now = '', next = '', wait = null } = task ?? {};
+  return { assignee, state, now, next, wait, priority, notBefore, figTask };
 }
 
 const waitLabels = { task: 'Карточку', release: 'Выпуск', date: 'Дату', owner: 'Владельца', person: 'Человека' };
@@ -48,6 +48,12 @@ export function WorkFields({work, onChange, columns, busy}: {
       </>}
       <label>Что сейчас<input maxLength={500} value={work.now} onChange={(e) => onChange({...work, now:e.target.value})} /></label>
       <label>Что дальше<input maxLength={500} value={work.next} onChange={(e) => onChange({...work, next:e.target.value})} /></label>
+      <label>Срочность<select value={work.priority} onChange={(e) => onChange({...work,priority:e.target.value as Work['priority']})}>
+        {Object.entries(priorityLabels).map(([key,label]) => <option value={key} key={key}>{label}</option>)}
+      </select></label>
+      <label>Не раньше даты<input type="date" value={work.notBefore ?? ''} onChange={(e) => onChange({...work,notBefore:e.target.value || null})} /></label>
+      <label>Задача FigEditAI<input placeholder="t-…" value={work.figTask} maxLength={100} onChange={(e) => onChange({...work,figTask:e.target.value})} /></label>
+      {work.figTask && <p className="work-hint">Решение по макету принимается в FigEditAI.</p>}
     </fieldset>
   );
 }

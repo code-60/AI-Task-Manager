@@ -1,0 +1,77 @@
+.planning {
+  display: grid;
+  gap: 18px;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.plan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 375px), 1fr));
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+.plan-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(14px, 2vw, 22px);
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.plan-panel.plan-linked { box-shadow: 0 0 0 2px var(--accent); }
+.plan-panel h2 { font-size: 18px; line-height: 1.2; letter-spacing: -.025em; }
+.plan-panel > .button { justify-self: start; min-height: 36px; font-size: 13px; }
+.plan-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+.plan-heading > * { min-width: 0; }
+.plan-heading .icon-button { margin: -5px; }
+.plan-heading > small { margin-right: auto; }
+.plan-heading > p, .planning small, .backup-status { color: var(--muted); }
+.planning small { font-size: 12px; }
+.plan-state {
+  display: inline-flex;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: #f0ebe4;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 620;
+}
+.plan-state.rejected, .plan-state.held { background: #f9e7e2; color: #893e30; }
+.plan-state.free { background: #e7eee1; color: #36583c; }
+.plan-state.discussion { background: #e2edef; color: #315963; }
+.idea-copy, .idea-reason { white-space: pre-wrap; }
+.idea-copy { max-height: 14.5em; overflow-y: auto; }
+.idea-reason { padding-left: 10px; border-left: 2px solid #d4c8bb; color: var(--muted); }
+.idea-tasks { display: grid; gap: 6px; }
+.idea-tasks strong { font-size: 12px; color: var(--muted); }
+.idea-tasks button {
+  text-align: left;
+  font-size: 13px;
+  background: #f7f4ee;
+  color: inherit;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 12px;
+  overflow-wrap: anywhere;
+}
+.idea-tasks button:hover { background: #f1ebe2; }
+.idea-tasks small, .backup-status { display: flex; align-items: center; gap: 4px; }
+.idea-tasks small { margin-top: 3px; }
+.plan-queue { border-top: 1px solid var(--line); padding-top: 10px; }
+.plan-queue .button { padding: 5px 7px; min-height: 30px; font-size: 12px; }
+.plan-person { display: grid; gap: 2px; flex: 1 1 180px; }
+.plan-person strong { white-space: pre-wrap; }
+.plan-form p { overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.plan-form select { margin-top: 5px; }
+.plan-form .form-actions { flex-wrap: wrap; }
+.backup-status { font-size: 13px; gap: 8px; }
+.backup-status svg { flex-shrink: 0; }

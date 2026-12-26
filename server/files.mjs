@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, openSync, closeSync, readSync } from 'node:fs';
+import { createReadStream, openSync, closeSync, readSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 
 export async function hashUpload(path) {
@@ -20,14 +20,43 @@ function hashOriginal(path) {
   }
 }
 
+// Cache only hashes already checked on disk. An external edit changes the stat
+// fingerprint, even when the file name and size stay the same.
+const verified = new Map();
+export function matchesOriginal(directory, file) {
+  if (!directory || !file.sha256) return false;
+  const path = join(directory,file.storedName);
+  try {
+    const info = lstatSync(path,{bigint:true});
+    if (!info.isFile() || info.size !== BigInt(file.size)) return false;
+    const key = [info.ino,info.ctimeNs,info.mtimeNs,file.sha256].join('/');
+    if (verified.get(path) === key) return true;
+    if (hashOriginal(path) !== file.sha256) return false;
+    if (verified.size >= 1024) verified.clear();
+    verified.set(path,key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function migrateFiles(db, all, run, fileDirectory) {
-  const names = all('PRAGMA table_info(attachments)').map((row) => row.name);
-  if (!names.includes('private')) db.exec('ALTER TABLE attachments ADD COLUMN private INTEGER NOT NULL DEFAULT 0');
-  if (!names.includes('sha256')) db.exec('ALTER TABLE attachments ADD COLUMN sha256 TEXT');
+  // stdio clients opened before the upgrade still read "attachments" directly.
+  // Keep that read interface public-only, including lookups by attachment id.
+  if (all("SELECT 1 FROM sqlite_schema WHERE name='attachments' AND type='table'").length) {
+    db.exec('ALTER TABLE attachments RENAME TO task_files');
+  }
+  const names = all('PRAGMA table_info(task_files)').map((row) => row.name);
+  if (!names.includes('private')) db.exec('ALTER TABLE task_files ADD COLUMN private INTEGER NOT NULL DEFAULT 0');
+  if (!names.includes('sha256')) db.exec('ALTER TABLE task_files ADD COLUMN sha256 TEXT');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS attachments_by_task ON task_files(taskId);
+    CREATE VIEW IF NOT EXISTS attachments AS SELECT rowid AS rowid,* FROM task_files WHERE private=0;
+  `);
   if (!fileDirectory) return;
-  for (const file of all('SELECT id,storedName FROM attachments WHERE sha256 IS NULL')) {
+  for (const file of all('SELECT id,storedName FROM task_files WHERE sha256 IS NULL')) {
     try {
-      run('UPDATE attachments SET sha256=? WHERE id=?',hashOriginal(join(fileDirectory,file.storedName)),file.id);
+      run('UPDATE task_files SET sha256=? WHERE id=?',hashOriginal(join(fileDirectory,file.storedName)),file.id);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       console.warn('Не найден оригинал вложения',file.id);

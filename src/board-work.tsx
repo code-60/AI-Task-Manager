@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
 import { ArrowRight, CalendarPlus, Check, ChevronRight, History, Link2, Paperclip, Search, X } from 'lucide-react';
-import { agentStates, errorMessage, get, stateLabels, type Board, type SearchResult, type TaskSummary } from './api';
+import { priorityLabels, agentStates, errorMessage, get, stateLabels, type Board, type SearchResult, type TaskSummary } from './api';
 import { TaskTimestamp } from './task';
 import { ErrorMessage } from './shared';
 import './board-work.css';
@@ -143,6 +143,8 @@ export const CardContent = memo(function CardContent({ item }: { item: TaskSumma
         {item.tags.length > 0 && <span className="task-tag" title={item.tags[0]}><span>{item.tags[0]}</span></span>}
         {item.tags.length > 1 && <span className="task-tag" title={item.tags.slice(1).join(', ')}>+{item.tags.length - 1}</span>}
       </span>
+      {item.priority !== 'normal' && <span className={'task-priority priority-'+item.priority}>{priorityLabels[item.priority]}</span>}
+      {item.notBefore && <span className="task-activity">Не раньше {item.notBefore.split('-').reverse().join('.')}</span>}
       {waiting && <span className="task-activity">{waiting}</span>}
       {item.now && <span className="task-activity"><b>Сейчас</b> {item.now}</span>}
       {item.next && <span className="task-activity"><b>Дальше</b> {item.next}</span>}

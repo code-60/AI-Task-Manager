@@ -1,10 +1,11 @@
+import { startBackups, backupStatus } from './backup.mjs';
 import { hashUpload } from './files.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -85,7 +86,7 @@ function readText(value, label, length, required = false) {
 async function projectDesignFile(value) {
   if (value === undefined || value === null) return value;
   if (typeof value !== 'string' || !isAbsolute(value) || extname(value).toLowerCase() !== '.fig') {
-    throw new RequestError(400, 'Укажите полный путь к файлу OpenPencil (.fig).');
+    throw new RequestError(400, 'Укажите полный путь к файлу FigEditAI (.fig).');
   }
   try {
     const path = await realpath(value);
@@ -104,9 +105,13 @@ async function projectFields(body) {
   const agent = automaticAgent(body?.agent);
   const path = body?.codeDirectory === undefined ? body?.agent?.codeDirectory : body.codeDirectory;
   const designFile = await projectDesignFile(body?.designFile);
-  return { name, description, color, designFile, agent, reviewers:body?.reviewers, codeDirectory: await projectCodeDirectory(path, dataPath) };
+  return { name, description, color, designFile, agent, reviewers:body?.reviewers,
+    heavyLock:body?.heavyLock, pausedUntil:body?.pausedUntil,autoArchiveDays:body?.autoArchiveDays,codeDirectory: await projectCodeDirectory(path, dataPath) };
 }
 
+api.get('/backups', (_request,response) => response.json(backupStatus()));
+api.get('/projects/:id/planning',(request,response) => response.json(store.planning.read(request.params.id)));
+api.post('/projects/:id/planning',(request,response) => response.json(store.planning.act(request.params.id,request.body)));
 api.get('/projects', (_request, response) => response.json(store.projects()));
 api.post('/projects', async (request, response) => {
   response.status(201).json(store.createProject(await projectFields(request.body)));
@@ -116,7 +121,10 @@ api.get('/projects/:id/revision', (_request, response) => response.json({revisio
 api.get('/projects/:id/search', (request, response) => response.json(store.search(request.params.id, request.query)));
 api.get('/projects/:id/archive', (request, response) => response.json(store.archivedTasks(request.params.id)));
 api.patch('/projects/:id', async (request, response) => {
-  response.json(store.editProject(request.params.id, await projectFields(request.body)));
+  const {name,color,description} = store.project(request.params.id);
+  const fields = await projectFields({name,color,description,...request.body});
+  response.json(store.editProject(request.params.id,fields));
+  if (request.body?.autoArchiveDays) archiveDue();
 });
 api.delete('/projects/:id', (request, response) => {
   store.removeProject(request.params.id);
@@ -130,7 +138,7 @@ api.post('/project-agent/folder', async (_request, response) => {
 api.post('/project-design/file', async (_request, response) => {
   try {
     const { stdout } = await exec('/usr/bin/osascript', [
-      '-e', 'POSIX path of (choose file with prompt "Выберите макет OpenPencil" of type {"fig"})',
+      '-e', 'POSIX path of (choose file with prompt "Выберите макет FigEditAI" of type {"fig"})',
     ], { timeout: 120_000 });
     response.json({ designFile: stdout.trim() });
   } catch (error) {
@@ -140,12 +148,14 @@ api.post('/project-design/file', async (_request, response) => {
 });
 api.post('/projects/:id/design/open', async (request, response) => {
   const file = await projectDesignFile(store.project(request.params.id).designFile);
-  if (!file) throw new RequestError(400, 'Выберите макет OpenPencil в настройках проекта.');
+  if (!file) throw new RequestError(400, 'Выберите макет FigEditAI в настройках проекта.');
   try {
-    await exec('/usr/bin/open', ['-b', 'net.dannote.open-pencil', file], { timeout: 15_000 });
+    const app = [resolve(root,'../FigEditAI/target/FigEditAI.app'),
+      '/Applications/FigEditAI.app',join(homedir(),'Applications/FigEditAI.app')].find(existsSync);
+    await exec('/usr/bin/open', ['-a', app ?? 'FigEditAI',file], {timeout:15_000});
     response.status(204).end();
   } catch {
-    throw new RequestError(503, 'Не удалось открыть макет. Проверьте, что OpenPencil установлен на этом Mac.');
+    throw new RequestError(503, 'Не удалось открыть макет. Проверьте, что FigEditAI установлен на этом Mac.');
   }
 });
 
@@ -300,7 +310,7 @@ api.patch('/attachments/:id', (request, response) => {
   response.json(store.editAttachment(request.params.id, request.body));
 });
 api.delete('/attachments/:id', (request, response) => {
-  store.removeAttachment(request.params.id);
+  store.removeAttachment(request.params.id,request.body);
   removeQueuedFiles();
   response.status(204).end();
 });
@@ -395,7 +405,16 @@ app.use((error, _request, response, next) => {
   response.status(status).json({ error: message, task: error.task });
 });
 
+let stopBackups;
+let archiveTimer;
+function archiveDue() {
+  try { store.autoArchive(); }
+  catch (error) { console.error('Не удалось обновить архив.',error); }
+}
+
 function shutdown() {
+  stopBackups?.();
+  clearInterval(archiveTimer);
   agentWorker.stop();
   server.close();
 }
@@ -404,6 +423,10 @@ process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 
 server.listen(serverPort, '127.0.0.1', () => {
+  stopBackups = startBackups(dataPath);
+  archiveDue();
+  archiveTimer = setInterval(archiveDue,15 * 60 * 1000);
+  archiveTimer.unref();
   agentWorker.start();
   console.log(`AI Task Manager · http://127.0.0.1:${server.address().port}`);
 });

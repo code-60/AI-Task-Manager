@@ -424,7 +424,7 @@ if (args.includes('exec')) {
   }
 });
 
-test('links a local OpenPencil file independently of the project folder and preserves the original', async (context) => {
+test('links a local FigEditAI file independently of the project folder and preserves the original', async (context) => {
   const { base, project, dataDirectory } = await startServer(context);
   const url = base + '/projects/' + project.id;
   const directory = await realpath(dirname(dataDirectory));
@@ -634,6 +634,12 @@ test('serves and reserves project cards through MCP with notes and original file
   const stale = await call('update_task',{...ref,version:other.version,title:'Stale'});
   assert.equal(stale.isError,true);
   assert.equal(JSON.parse(stale.content[0].text).status,409);
+  const single = payload(await call('get_card',ref));
+  assert.equal(single.task.id,other.id);
+  assert.equal(single.notes,undefined);
+  const plan = payload(await call('update_planning',{...board,change:{action:'createIdea',title:'Example'}}));
+  assert.equal(plan.ideas.length,1);
+  assert.equal(payload(await call('get_planning',board)).ideas[0].id,plan.ideas[0].id);
   const edited = payload(await call('update_task',{...ref,tags:['draft']})).task;
   assert.equal(edited.title,other.title);
   assert.equal(payload(await call('set_task_state',{...ref,state:'doing',now:'Testing'})).task.now,'Testing');

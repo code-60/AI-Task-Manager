@@ -1,3 +1,4 @@
+import { matchesOriginal } from './files.mjs';
 import { randomUUID } from 'node:crypto';
 import { constants, copyFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -100,6 +101,22 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     save(id, data);
   }
 
+  function verify(id) {
+    const snapshot = load(id);
+    const active = [...snapshot.installations, ...snapshot.decisions].filter((item) => !item.supersededAt);
+    if (!active.length) return;
+    const files = attachments(id);
+    const hashes = JSON.stringify(files.map((f) => f.sha256).filter(Boolean));
+    if (active.every((item) => JSON.stringify(item.hashes) === hashes)
+      && files.every((file) => matchesOriginal(fileDirectory,file))) return;
+    transaction(() => {
+      // A concurrent editor may have already replaced the decision.
+      if (JSON.stringify(load(id)) !== JSON.stringify(snapshot)) return;
+      filesChanged(id);
+      touchTask(id,'AI Task Manager','Снята отметка — оригинал изменён или недоступен');
+    });
+  }
+
   function checkList(id, items, previous, author) {
     const images = new Set(attachments(id).filter((file) => file.mime.startsWith('image/')).map((file) => file.id));
     const seen = new Set();
@@ -191,6 +208,9 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     if (typeof action !== 'string' || !Object.hasOwn(actions, action)) throw new RequestError(400, 'Выберите действие.');
     checkVersion(id, body.version);
     const fields = parse(actions[action], body);
+    if ((action === 'accept' || action === 'install') && !attachments(id).every((f) => matchesOriginal(fileDirectory,f))) {
+      throw new RequestError(409,'Проверьте оригиналы вложений. Файл изменился или недоступен.');
+    }
     const author = parse(z.string().trim().max(100).nullish(), body.author) || null;
     const data = load(id);
     const now = Date.now();
@@ -281,7 +301,7 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
   }
 
   return {
-    migrate, read, update, action, filesChanged,
+    migrate, read, update, action, filesChanged, verify,
     usesFile: (id, fileId) => load(id).checks.some((check) => snapshotFields.some((key) => check[key] === fileId)),
     ownerPending: (id) => Boolean(get('SELECT pending FROM task_reviews WHERE taskId = ?', id)?.pending),
     installed: (id) => Boolean(get('SELECT installed FROM task_reviews WHERE taskId = ?', id)?.installed),

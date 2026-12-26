@@ -30,3 +30,10 @@
 .file-digest summary { cursor:pointer; }
 .file-digest code { overflow-wrap:anywhere; user-select:all; }
 .task-fields > div[hidden] { display:none; }
+.task-templates { display:flex; align-items:center; gap:14px; font-size:13px; color:var(--muted); }
+.project-schedule { font-size:14px; }
+.project-schedule summary { cursor:pointer; font-weight:600; }
+.project-schedule label { display:grid; margin:12px 0 4px; }
+.board-pause { color:#7a4c15; font-size:14px; border-radius:8px; padding:10px 14px; background:#fbebcc; margin:12px 0; }
+.task-priority { font-weight:630; color:var(--muted); font-size:12px; }
+.priority-urgent,.priority-high { color:var(--accent); }

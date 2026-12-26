@@ -26,10 +26,11 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
     setBusy(true);
     setError('');
     try {
-      const agent = provider ? { provider } : null;
+      const agent = provider === (project?.agent?.provider ?? '') ? undefined : provider ? { provider } : null;
       const designFile = draft.designFile?.trim() || null;
       const fields = {
-        ...draft, reviewers:reviewers.split(/[,\n]/).map((item) => item.trim()).filter(Boolean), agent, codeDirectory: codeDirectory.trim() || null,
+        ...draft, reviewers:reviewers.split(/[,\n]/).map((item) => item.trim()).filter(Boolean), agent,
+        codeDirectory:codeDirectory === (project?.codeDirectory ?? '') ? undefined : codeDirectory.trim() || null,
         designFile: designFile === project?.designFile ? undefined : designFile,
       };
       const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', fields);
@@ -113,7 +114,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
           </div>
         </fieldset>
         <div className="project-path">
-          <label htmlFor="design-file">Макет OpenPencil</label>
+          <label htmlFor="design-file">Макет FigEditAI</label>
           <div className="design-file">
             <input id="design-file" placeholder="/Users/…/Макет.fig" disabled={locked}
               value={(editingDesignPath ? draft.designFile : draft.designFile?.split('/').pop()) ?? ''}
@@ -129,6 +130,22 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             {picking === 'design' ? 'Выбор файла…' : 'Выбрать файл'}
           </button>
         </div>
+        <details className="project-schedule">
+          <summary>Пауза, архив и ресурсы</summary>
+          <label>Работа на паузе до
+            <input type="date" value={draft.pausedUntil ?? ''} onChange={(e) => setDraft({...draft,pausedUntil:e.target.value || null})} />
+          </label>
+          <p className="work-hint">Откладывает новые запуски и выдачу задач через MCP. Текущие запуски продолжатся.</p>
+          <label>Архивировать «Готово» через столько дней
+            <input type="number" min={1} max={36500} step={1} placeholder="Автоархив выключен" value={draft.autoArchiveDays ?? ''}
+              onChange={(e) => setDraft({...draft,autoArchiveDays:e.target.value ? Number(e.target.value) : null})} />
+          </label>
+          <p className="work-hint">Оставьте пустым, чтобы выключить. Карточки можно вернуть из архива.</p>
+          <label>Папка замка сборки
+            <input value={draft.heavyLock ?? ''} placeholder="/…/heavy.lock" onChange={(e) => setDraft({...draft,heavyLock:e.target.value || null})} />
+          </label>
+          <p className="work-hint">Только чтение. Укажите полный путь до heavy.lock.</p>
+        </details>
         <label>Кто может принимать задачи
           <input value={reviewers} placeholder="Имена через запятую" onChange={(e) => setReviewers(e.target.value)} />
         </label>

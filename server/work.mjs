@@ -20,7 +20,9 @@ export const taskSchema = z.object({
     target: text.max(200).default(''),
     asked: z.boolean().default(false),
   }).nullable(),
-  review: z.record(z.string(),z.unknown()),
+  review: z.record(z.string(),z.unknown()).describe('Optional kind (task, feature, release, bug), stage (new, written, built, verified), platform, buildVersion, commit, parent, derivedFrom, duplicateOf, checks, where, previous, rollback, tasks. Lists replace the whole field.'),
+  priority:z.enum(['low','normal','high','urgent']),
+  notBefore:z.iso.date().nullable(),
   figTask: text.max(100).regex(/^(?:t-[a-z0-9_-]+)?$/i),
   privateFiles: z.array(z.int().min(0).max(19)).max(20),
   author: authorSchema,
@@ -35,12 +37,16 @@ export function migrateWork(db, all, get, run) {
   if (!projects.includes('nextNumber')) db.exec('ALTER TABLE projects ADD COLUMN nextNumber INTEGER NOT NULL DEFAULT 1');
   const columns = new Set(all('PRAGMA table_info(tasks)').map((row) => row.name));
   const fields = {
+    doneSince:'INTEGER', priority:"TEXT NOT NULL DEFAULT 'normal'", notBefore:'TEXT',
     number: 'TEXT', version: 'INTEGER NOT NULL DEFAULT 1', assignee: "TEXT NOT NULL DEFAULT ''",
     state: "TEXT NOT NULL DEFAULT 'free'", stateSince: 'INTEGER', now: "TEXT NOT NULL DEFAULT ''",
     next: "TEXT NOT NULL DEFAULT ''", wait: 'TEXT',
   };
   for (const [name, type] of Object.entries(fields)) {
     if (!columns.has(name)) db.exec(`ALTER TABLE tasks ADD COLUMN ${name} ${type}`);
+  }
+  if (!columns.has('doneSince')) {
+    db.exec('UPDATE tasks SET doneSince=coalesce(updatedAt,createdAt) WHERE columnId IN (SELECT id FROM columns WHERE done=1)');
   }
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS task_numbers ON tasks(number);
