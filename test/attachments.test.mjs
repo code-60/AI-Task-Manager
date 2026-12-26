@@ -583,7 +583,7 @@ test('serves and reserves project cards through MCP with notes and original file
   }
   const [client, rival] = await Promise.all([connect(), connect()]);
   const tools = (await client.listTools()).tools.map((tool) => tool.name);
-  for (const name of ['list_projects','list_tasks','get_task','claim_task','submit_task','read_attachment',
+  for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','submit_task','read_attachment',
     'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file']) assert.ok(tools.includes(name));
   const call = (name, args) => client.callTool({ name, arguments: args });
   const payload = (result) => {
@@ -593,6 +593,18 @@ test('serves and reserves project cards through MCP with notes and original file
   const scope = { projectId: project.id, taskId: task.id };
   assert.deepEqual(payload(await call('list_projects', {})).projects.map(({ id }) => id), [project.id]);
   assert.ok((await call('list_tasks', { projectId: privateProject.id })).isError);
+  const page = (number) => call('list_tasks',{projectId:project.id,page:number,pageSize:1}).then(payload);
+  const firstPage = await page(1);
+  assert.equal(firstPage.total,2);
+  assert.equal(firstPage.nextPage,2);
+  assert.deepEqual(firstPage.tasks.map((row) => row.id),[planned.id]);
+  const lastPage = await page(firstPage.nextPage);
+  assert.equal(lastPage.nextPage,null);
+  assert.deepEqual(lastPage.tasks.map((row) => row.id),[task.id]);
+  assert.equal('description' in lastPage.tasks[0],false);
+  assert.equal('now' in lastPage.tasks[0],false);
+  assert.deepEqual((await page(3)).tasks,[]);
+  assert.ok((await call('list_tasks',{projectId:project.id,pageSize:101})).isError);
   const listed = payload(await call('list_tasks', { projectId: project.id })).tasks;
   assert.deepEqual(listed.find(({ id }) => id === task.id).tags, ['Фото']);
   assert.equal(listed.find(({ id }) => id === planned.id).available, false);
@@ -601,7 +613,17 @@ test('serves and reserves project cards through MCP with notes and original file
 
   const view = payload(await call('get_task', scope));
   assert.equal(view.task.description, 'Use the notes');
-  assert.equal(view.notes[0].content.content[0].content[0].text, 'Project background');
+  assert.equal(view.notes.length, 1);
+  const noteId = view.notes[0].id;
+  assert.deepEqual(view.notes, [{id:noteId,title:'Project note'}]);
+  const read = payload(await call('get_note',{projectId:project.id,noteId})).note;
+  assert.match(read.content,/Project background/);
+  assert.equal(read.attachments[0].id, picture);
+  const rich = payload(await call('get_note',{projectId:project.id,noteId,format:'json'})).note;
+  assert.equal(rich.content.content[0].content[0].text,'Project background');
+  const otherProject = await create('/projects',{name:'Separate',codeDirectory:source});
+  assert.ok((await call('get_note',{projectId:otherProject.id,noteId})).isError);
+  assert.ok((await call('get_note',{projectId:privateProject.id,noteId})).isError);
   assert.equal(view.task.attachments[0].filename, 'card.png');
   const image = await call('read_attachment', { ...scope, id: task.attachments[0].id, kind: 'task' });
   assert.equal(Boolean(image.isError), false);
@@ -615,7 +637,7 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(claims.filter((result) => result.isError).length, 1);
   assert.equal(claimed.task.columnId, working.id);
   assert.equal(claimed.task.agent.provider, 'mcp');
-  assert.equal(claimed.notes[0].attachments[0].id, picture);
+  assert.deepEqual(claimed.notes,view.notes);
   assert.ok((await call('submit_task', { ...scope, claimId: randomUUID(), outcome: 'review', report: 'Wrong claim' })).isError);
   const report = { ...scope, claimId: claimed.claimId, outcome: 'review', report: 'Reviewed the image' };
   const completed = payload(await call('submit_task', report)).task;

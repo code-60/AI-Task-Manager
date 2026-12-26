@@ -4,7 +4,7 @@ import { access, appendFile, chmod, copyFile, lstat, mkdir, mkdtemp, readFile, r
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import { taskBundle } from './export.mjs';
+import { noteText, taskBundle } from './export.mjs';
 import { RequestError } from './store.mjs';
 
 const exec = promisify(execFile);
@@ -99,13 +99,6 @@ async function snapshot(source, destination, dataDirectory, env, signal) {
   await exec('git', ['add', '-f', '--', '.'], options);
   await exec('git', ['-c', 'user.name=AI Task Manager', '-c', 'user.email=local@localhost',
     '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Task workspace baseline'], options);
-}
-
-function noteText(node, files) {
-  if (node.type === 'text') return node.text;
-  if (node.type === 'noteAttachment') return files.get(node.attrs.id) ?? '';
-  const separator = ['paragraph', 'heading'].includes(node.type) ? '' : '\n';
-  return (node.content ?? []).map((child) => noteText(child, files)).join(separator);
 }
 
 function filename(value) {

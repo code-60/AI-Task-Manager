@@ -4,6 +4,14 @@ import { ZipFile } from 'yazl';
 
 const escapeMarkdown = (text) => text.replace(/[\`*_{}\[\]<>]/g, '\\$&').replace(/\r?\n/g, ' ');
 
+export function noteText(node, files) {
+  if (node.type === 'hardBreak') return '\n';
+  if (node.type === 'text') return node.text;
+  if (node.type === 'noteAttachment') return files.get(node.attrs.id) ?? '';
+  const separator = ['paragraph', 'heading'].includes(node.type) ? '' : '\n';
+  return (node.content ?? []).map((child) => noteText(child, files)).join(separator);
+}
+
 function archiveName(name) {
   const safe = name.replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, '_').trim().replace(/^\.+/, '');
   return safe.slice(0, 140) || 'file';

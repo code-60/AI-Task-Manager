@@ -566,7 +566,7 @@ export function openStore(filename) {
     return {
       project: selected,
       task: { ...taskDetails(taskId), column: column(current.columnId).name, attachments: sharedFiles(taskId) },
-      notes: projectNotes(projectId),
+      notes: all('SELECT id, title FROM notes WHERE projectId=? ORDER BY updatedAt DESC, rowid DESC', projectId),
     };
   }
 
@@ -982,14 +982,32 @@ export function openStore(filename) {
     },
     mcpProjects: () => all('SELECT id, name, codeDirectory, pausedUntil FROM projects WHERE codeDirectory IS NOT NULL ORDER BY name'),
 
-    mcpTasks(projectId) {
+    mcpTasks(projectId, page = 1, pageSize = 20) {
       mcpProject(projectId);
-      return all(`
-        SELECT t.id, t.title, t.createdAt, t.updatedAt, t.tags,t.version,t.number,t.assignee,t.state,t.stateSince,t.now,t.next,t.wait,t.columnId,t.priority,t.notBefore,t.figTask, c.name AS column, j.state AS agentState,
-          ((p.pausedUntil IS NULL OR p.pausedUntil<=date('now','localtime')) AND (t.notBefore IS NULL OR t.notBefore<=date('now','localtime')) AND t.assignee='' AND t.state='free' AND c.name = 'К выполнению' AND c.isPlanning = 0 AND coalesce(j.state, '') NOT IN ('queued', 'running')) AS available
-        FROM tasks t JOIN columns c ON c.id = t.columnId JOIN projects p ON p.id=c.projectId LEFT JOIN agent_runs j ON j.taskId = t.id
-        WHERE c.projectId = ? AND t.archivedAt IS NULL ORDER BY c.position, t.position
-      `, projectId).map(({ available, ...task }) => ({ ...withTaskTags(task), available: Boolean(available) }));
+      const { total } = get(`
+        SELECT count(*) AS total FROM tasks t JOIN columns c ON c.id=t.columnId
+        WHERE c.projectId=? AND t.archivedAt IS NULL
+      `, projectId);
+      const tasks = all(`
+        SELECT t.id, t.number, t.title, t.assignee, t.state, t.tags, c.name AS column,
+          ((p.pausedUntil IS NULL OR p.pausedUntil<=date('now','localtime'))
+            AND (t.notBefore IS NULL OR t.notBefore<=date('now','localtime'))
+            AND t.assignee='' AND t.state='free' AND c.name='К выполнению' AND c.isPlanning=0
+            AND coalesce(j.state,'') NOT IN ('queued','running')) AS available
+        FROM tasks t JOIN columns c ON c.id=t.columnId JOIN projects p ON p.id=c.projectId
+        LEFT JOIN agent_runs j ON j.taskId=t.id
+        WHERE c.projectId=? AND t.archivedAt IS NULL
+        ORDER BY c.position, t.position, t.rowid LIMIT ? OFFSET ?
+      `, projectId, pageSize, (page - 1) * pageSize).map(({ tags, available, title, ...item }) => ({
+        ...item, title: title.length > 100 ? title.slice(0, 99) + '…' : title, tags: JSON.parse(tags), available: Boolean(available),
+      }));
+      return { tasks, total, page, pageSize, nextPage: page * pageSize < total ? page + 1 : null };
+    },
+
+    mcpNote(projectId, id) {
+      mcpProject(projectId);
+      const selected = note(projectId, id);
+      return { id, title: selected.title, content: JSON.parse(selected.content), attachments: noteAttachments(id) };
     },
 
     mcpContext(projectId, taskId) {

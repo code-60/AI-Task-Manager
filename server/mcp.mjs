@@ -1,3 +1,4 @@
+import { noteText } from './export.mjs';
 import { planningAction } from './planning.mjs';
 import { hashUpload } from './files.mjs';
 import { randomUUID } from 'node:crypto';
@@ -77,9 +78,7 @@ function context({ project, task, notes, claimId }) {
     project: { id: project.id, name: project.name, description: project.description, codeDirectory: project.codeDirectory },
     claimId,
     task: { ...taskSummary(task), attachments: task.attachments.map((file) => attachmentDetails(file, 'task')) },
-    notes: notes.map(({ id, title, content, attachments }) => ({
-      id, title, content, attachments: attachments.map((file) => attachmentDetails(file, 'note')),
-    })),
+    notes,
   };
 }
 
@@ -89,10 +88,25 @@ server.registerTool('list_projects', {
 }, () => textResult({ projects: store.mcpProjects() }));
 
 server.registerTool('list_tasks', {
-  description: 'List active cards on a project board. available=true means claim_task can take the card from the To Do column.',
-  inputSchema: projectScope,
+  description: 'Short active card rows in board order. Start at page 1 and follow nextPage until null. Use get_card for full details.',
+  inputSchema: {
+    ...projectScope,
+    page: z.int().min(1).max(1_000_000).optional(),
+    pageSize: z.int().min(1).max(100).optional(),
+  },
   annotations: { readOnlyHint: true },
-}, ({ projectId }) => textResult({ tasks: store.mcpTasks(projectId) }));
+}, ({ projectId, page, pageSize }) => textResult(store.mcpTasks(projectId, page, pageSize)));
+
+server.registerTool('get_note', {
+  description: 'Read one project note by ID from get_task or claim_task. Defaults to plain text. Use json for rich content.',
+  inputSchema: { ...projectScope, noteId: z.uuid(), format: z.enum(['text', 'json']).optional() },
+  annotations: { readOnlyHint: true },
+}, ({ projectId, noteId, format }) => {
+  const { id, title, content, attachments } = store.mcpNote(projectId, noteId);
+  const files = attachments.map((file) => attachmentDetails(file, 'note'));
+  const labels = new Map(files.map((file) => [file.id, '[' + file.filename + ']']));
+  return textResult({ note: { id, title, content: format === 'json' ? content : noteText(content, labels), attachments: files } });
+});
 
 server.registerTool('get_card', {
   description:'Read one card without project notes by number, full ID or unique 8-character prefix. Includes archived cards.',
@@ -101,13 +115,13 @@ server.registerTool('get_card', {
 }, (args) => cardResult(store.taskDetails(scopedTask(args))));
 
 server.registerTool('get_task', {
-  description: 'Read a card, its attachments, and the project notes with their attachments without claiming the card.',
+  description: 'Read a card, its attachments and the list of note titles and IDs. Use get_note for note contents.',
   inputSchema: taskScope,
   annotations: { readOnlyHint: true },
 }, ({ projectId, taskId }) => textResult(context(store.mcpContext(projectId, scopedTask({projectId,taskId})))));
 
 server.registerTool('claim_task', {
-  description: 'Take a free card from To Do and move it to In Progress. Pass a taskId or omit it for the first available card. Returns the full task context and claimId to keep until submission.',
+  description: 'Take a free card from To Do and move it to In Progress. Pass a taskId or omit it for the first available card. Returns the task, a note index and claimId to keep until submission. Read individual notes with get_note.',
   inputSchema: { ...projectScope, taskId: taskRef.optional(), session },
   annotations: { destructiveHint: false },
 }, ({ projectId, taskId, session }) => {
@@ -129,7 +143,7 @@ server.registerTool('submit_task', {
 });
 
 server.registerTool('read_attachment', {
-  description: 'Read an attachment listed by get_task or claim_task. Small supported images are inline; small text files return text. For other formats or larger files, use the returned localPath to open the original.',
+  description: 'Read an attachment listed by get_task, claim_task or get_note. Small supported images are inline; small text files return text. For other formats or larger files, use the returned localPath to open the original.',
   inputSchema: { ...taskScope, id: z.uuid().describe('Attachment ID'), kind: z.enum(['task', 'note']) },
   annotations: { readOnlyHint: true },
 }, async ({ projectId, taskId, id, kind }) => {
