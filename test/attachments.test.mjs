@@ -672,6 +672,16 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(unchanged.assignee,'Blue');
   assert.equal(unchanged.columnId,todo.id);
   assert.equal(unchanged.agent,null);
+  const blocked = receipt(await call('set_task_state',{...ref,state:'waiting',wait:{type:'task',target:planned.number}}));
+  const premature = await call('claim_task',{...ref,session:'Blue'});
+  assert.ok(premature.isError);
+  assert.match(premature.content[0].text,/ожидания/);
+  const waiting = await card(ref);
+  assert.equal(waiting.version,blocked.task.version);
+  assert.equal(waiting.wait.target,planned.number);
+  assert.equal(waiting.columnId,todo.id);
+  assert.equal(waiting.agent,null);
+  receipt(await call('set_task_state',{...ref,state:'free'}));
   const owned = payload(await call('claim_task',{...ref,session:'Blue'}));
   assert.equal(owned.task.assignee,'Blue');
   const active = {...ref,session:'Blue'};

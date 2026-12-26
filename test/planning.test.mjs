@@ -171,6 +171,55 @@ test('project pause, assignment, wait state and start date are respected for ses
   assert.equal(current.wait.target,'QA');
 });
 
+test('direct claims and old MCP clients cannot clear a pending wait', (t) => {
+  const {store,id,root,db} = fixture(t);
+  store.editProject(id,{...store.project(id),codeDirectory:root});
+  const columns = store.board(id).columns;
+  const todo = columns.find((item) => item.name === 'К выполнению');
+  const blocker = store.createTask(columns[0].id,{title:'First'});
+  const task = store.createTask(todo.id,{title:'Later',assignee:'Blue'});
+  const legacy = new DatabaseSync(db);
+  t.after(() => legacy.close());
+  for (const wait of [{type:'date',target:'2999-01-01'},{type:'task',target:blocker.number},
+    {type:'release',target:blocker.number},{type:'person',target:'QA'},{type:'owner'},null]) {
+    const before = store.editTask(task.id,{state:'waiting',wait});
+    assert.equal(before.ready,false);
+    assert.equal(store.claimMcpTask(id,undefined,'Blue'),null);
+    assert.throws(() => store.claimMcpTask(id,task.id,'Blue'),{status:409});
+    assert.throws(() => legacy.prepare(`
+      INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt, session)
+      VALUES (?, ?, 'mcp', ?, 'running', ?, ?)`).run(randomUUID(),task.id,root,Date.now(),'Blue'), /ожидания/);
+    assert.deepEqual(store.taskDetails(task.id),before);
+  }
+  const claim = () => store.claimMcpTask(id,task.id,'Blue');
+  store.editTask(task.id,{wait:{type:'task',target:blocker.number}});
+  store.moveTask(blocker.id,columns.find((item) => item.done).id,null);
+  assert.equal(store.taskDetails(task.id).ready,true);
+  const first = claim();
+  assert.equal(first.task.state,'doing');
+  assert.equal(first.task.wait,null);
+  store.finishMcpTask(id,task.id,first.claimId,'release','Returned');
+  store.editTask(task.id,{state:'waiting',wait:{type:'date',target:'2000-01-01'},notBefore:'2999-01-01'});
+  assert.throws(claim,{status:409});
+  store.editTask(task.id,{notBefore:null});
+  assert.equal(claim().task.state,'doing');
+});
+
+test('the background worker skips unresolved dependencies without blocking the rest of the queue', (t) => {
+  const {store,id,root} = fixture(t);
+  store.editProject(id,{...store.project(id),codeDirectory:root,agent:{provider:'codex'}});
+  const columns = store.board(id).columns;
+  const todo = columns.find((item) => item.name === 'К выполнению');
+  const first = store.createTask(columns[0].id,{title:'First'});
+  const later = store.createTask(todo.id,{title:'Later',state:'waiting',wait:{type:'task',target:first.number}});
+  const next = store.createTask(todo.id,{title:'Independent'});
+  assert.equal(store.claimAgentRun().taskId,next.id);
+  assert.equal(store.claimAgentRun(),undefined);
+  assert.equal(store.taskDetails(later.id).wait.target,first.number);
+  store.moveTask(first.id,columns.find((item) => item.done).id,null);
+  assert.equal(store.claimAgentRun().taskId,later.id);
+});
+
 test('claim recovery requires the active MCP session and its current assignment on this board', (t) => {
   const {store,id,root,other} = fixture(t);
   for (const projectId of [id,other]) store.editProject(projectId,{...store.project(projectId),codeDirectory:root});

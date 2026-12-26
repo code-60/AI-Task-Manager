@@ -204,6 +204,27 @@ export function openStore(filename) {
       ) BEGIN
         SELECT RAISE(ABORT, 'Карточка назначена другой сессии.');
       END;
+      -- Use the same readiness rule on the board and when taking a task, including older clients.
+      CREATE VIEW IF NOT EXISTS ready_waits AS
+        SELECT t.id FROM tasks t
+        WHERE t.state='waiting' AND CASE json_extract(t.wait, '$.type')
+          WHEN 'date' THEN date(json_extract(t.wait, '$.target'))<=date('now','localtime')
+          WHEN 'task' THEN EXISTS (
+            SELECT 1 FROM tasks dep JOIN columns c ON c.id=dep.columnId
+            WHERE dep.number=json_extract(t.wait, '$.target') AND c.done=1
+          )
+          WHEN 'release' THEN EXISTS (
+            SELECT 1 FROM tasks dep JOIN task_reviews r ON r.taskId=dep.id
+            WHERE dep.number=json_extract(t.wait, '$.target') AND r.installed=1
+          )
+          ELSE 0 END;
+      CREATE TRIGGER IF NOT EXISTS protect_waiting_claim BEFORE INSERT ON agent_runs
+      WHEN NEW.provider='mcp' AND EXISTS (
+        SELECT 1 FROM tasks t WHERE t.id=NEW.taskId AND t.state='waiting'
+          AND NOT EXISTS (SELECT 1 FROM ready_waits WHERE id=t.id)
+      ) BEGIN
+        SELECT RAISE(ABORT, 'Условие ожидания ещё не выполнено.');
+      END;
       -- HTTP, background workers and open stdio clients all move tasks via columnId.
       CREATE TRIGGER IF NOT EXISTS free_on_handoff AFTER UPDATE OF columnId ON tasks
       WHEN OLD.columnId<>NEW.columnId AND NEW.state<>'free' AND EXISTS (
@@ -347,14 +368,13 @@ export function openStore(filename) {
     return matches[0].id;
   }
 
+  function waitReady(id) {
+    return Boolean(get('SELECT 1 FROM ready_waits WHERE id=?', id));
+  }
+
   function withTaskTags({ tags, wait, ...details }) {
     const waiting = wait ? JSON.parse(wait) : null;
-    let ready = false;
-    if (waiting?.type === 'date') ready = Date.now() >= new Date(waiting.target + 'T00:00:00').getTime();
-    if (waiting?.type === 'task' || waiting?.type === 'release') {
-      const target = get('SELECT t.id,c.done FROM tasks t JOIN columns c ON t.columnId=c.id WHERE t.number=?', waiting.target);
-      ready = waiting.type === 'release' ? Boolean(target && reviews.installed(target.id)) : Boolean(target?.done);
-    }
+    const ready = Boolean(waiting) && waitReady(details.id);
     return { ...details, tags: JSON.parse(tags), wait: waiting, ready, ownerPending: waiting?.type === 'owner' || reviews.ownerPending(details.id) };
   }
 
@@ -947,6 +967,7 @@ export function openStore(filename) {
           WHERE j.state = 'queued' AND t.archivedAt IS NULL AND c.name = 'К выполнению' AND c.isPlanning = 0
             AND (t.notBefore IS NULL OR t.notBefore<=date('now','localtime'))
             AND (p.pausedUntil IS NULL OR p.pausedUntil<=date('now','localtime'))
+            AND (t.state<>'waiting' OR EXISTS (SELECT 1 FROM ready_waits WHERE id=t.id))
             AND pa.provider = j.provider AND p.codeDirectory = j.codeDirectory
           ORDER BY j.createdAt, j.rowid LIMIT 1
         `);
@@ -1066,9 +1087,12 @@ export function openStore(filename) {
       return transaction(() => {
         const selected = mcpProject(projectId);
         if (taskId) {
-          const { assignee } = mcpTask(projectId, taskId);
+          const { assignee, state } = mcpTask(projectId, taskId);
           if (assignee && assignee !== session) {
             throw new RequestError(409, 'Карточка назначена другой сессии. Проверьте имя session и исполнителя.');
+          }
+          if (state === 'waiting' && !waitReady(taskId)) {
+            throw new RequestError(409, 'Условие ожидания ещё не выполнено. Проверьте wait и ready через get_card.');
           }
         }
         const candidate = get(`

@@ -304,6 +304,5 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     migrate, read, update, action, filesChanged, verify,
     usesFile: (id, fileId) => load(id).checks.some((check) => snapshotFields.some((key) => check[key] === fileId)),
     ownerPending: (id) => Boolean(get('SELECT pending FROM task_reviews WHERE taskId = ?', id)?.pending),
-    installed: (id) => Boolean(get('SELECT installed FROM task_reviews WHERE taskId = ?', id)?.installed),
   };
 }
