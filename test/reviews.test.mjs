@@ -51,7 +51,7 @@ test('a feature has platform children and scoped references without cycles', (co
   assert.equal(linked.review.duplicateOf, feature.number);
 });
 
-test('owner answers survive task patches, cannot be supplied by MCP and never enqueue work', (context) => {
+test('direct owner answers survive task patches, cannot be impersonated by MCP and never enqueue work', (context) => {
   const { store, create } = fixture(context);
   const { id } = create();
   const asked = store.reviewAction(id, { action: 'ask', text: 'Options?', options: ['A', 'B'] }, true);
@@ -75,6 +75,45 @@ test('owner answers survive task patches, cannot be supplied by MCP and never en
   assert.equal(review.questions[0].answers[1].supersededAt, null);
   assert.deepEqual(review.words.map((item) => item.text), ['  One  ', 'Two']);
   assert.ok(review.words[0].supersededAt);
+});
+
+test('chat answers close only open questions, preserve their source and release the last owner wait', (context) => {
+  const {store,create} = fixture(context);
+  const {id} = create();
+  store.editTask(id,{state:'waiting',wait:{type:'owner',asked:true}});
+  const one = store.reviewAction(id,{action:'ask',text:'First?'},true);
+  const two = store.reviewAction(id,{action:'ask',text:'Second?'},true);
+  const [first,second] = two.review.questions;
+  const args = {action:'chatAnswer',questionId:first.id,author:'Blue',version:two.version,text:'  A\n B  '};
+  const record = (patch) => store.reviewAction(id,{...args,...patch},true);
+  assert.throws(() => record({version:one.version}),{status:409});
+  assert.throws(() => record({questionId:randomUUID()}),{status:404});
+  assert.throws(() => record({text:'  '}),{status:400});
+  assert.throws(() => record({author:' '}),{status:400});
+  assert.throws(() => record({version:undefined}),{status:400});
+  const answered = record({});
+  assert.equal(answered.ownerPending,true);
+  assert.equal(answered.state,'waiting');
+  const copy = answered.review.questions[0].answers[0];
+  assert.equal(copy.text,args.text);
+  assert.equal(copy.author,'Blue');
+  assert.equal(copy.source,'chat');
+  assert.throws(() => record({version:answered.version,text:'Changed'}),{status:409});
+  const closed = record({version:answered.version,questionId:second.id});
+  assert.equal(closed.ownerPending,false);
+  assert.equal(closed.state,'free');
+  assert.equal(closed.wait,null);
+  assert.equal(closed.agentRun,null);
+  assert.equal(closed.columnId,two.columnId);
+  const corrected = store.reviewAction(id,{action:'answer',questionId:first.id,text:'Correction'});
+  assert.ok(corrected.review.questions[0].answers[0].supersededAt);
+  assert.equal(corrected.review.questions[0].answers[1].source,undefined);
+  assert.throws(() => record({version:corrected.version}),{status:409});
+  store.editTask(id,{state:'waiting',wait:{type:'date',target:'2999-01-01'}});
+  const followup = store.reviewAction(id,{action:'ask',text:'Next?'});
+  const unchanged = record({version:followup.version,questionId:followup.review.questions.at(-1).id});
+  assert.deepEqual(unchanged.wait,followup.wait);
+  assert.equal(unchanged.state,'waiting');
 });
 
 test('decisions require a reviewer, a reason and a precise target, with permanent history', (context) => {

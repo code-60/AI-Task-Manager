@@ -17,7 +17,7 @@ const database = join(dataDirectory, 'tasks.sqlite');
 await access(database);
 const store = openStore(database);
 
-const server = new McpServer({ name: 'ai-task-manager', version: '2.1.0' }, {
+const server = new McpServer({ name: 'ai-task-manager', version: '2.2.0' }, {
   instructions: 'This Mac’s task boards. Use list_projects to match the project name or current working folder. ' +
     'Use claim_task only when asked to start work, then use its claimId to submit the report or release the task. ' +
     'Use a stable session name and recover_claim if you lose your claimId. Never post claim IDs in activity or notes. ' +
@@ -247,12 +247,21 @@ server.registerTool('update_planning', {
 });
 
 server.registerTool('ask_owner', {
-  description:'Ask the owner a question with optional choices. Only the board UI can record an answer.',
+  description:'Ask the owner a question with optional choices. Returns questionId. Use record_chat_answer only after the owner answers in chat.',
   inputSchema:{...taskScope,text:z.string().min(1).max(8000),options:z.array(z.string()).optional(),author:session},
 }, (args) => {
   const saved = store.reviewAction(scopedTask(args),{...args,action:'ask'},true);
   return savedResult(saved,{questionId:saved.review.questions.at(-1).id});
 });
+
+server.registerTool('record_chat_answer', {
+  description:'Record the owner’s exact reply from chat for one open question. Never infer a reply. Does not replace answers. Use your session name as author.',
+  inputSchema:{
+    ...taskScope, questionId:z.uuid().describe('Open question ID from ask_owner or get_card'),
+    text:z.string().min(1).max(8000).describe('Verbatim reply from the owner'),
+    author:session.unwrap(), version:versionSchema.unwrap().describe('Current task version'),
+  },
+}, (args) => taskMutation(() => store.reviewAction(scopedTask(args),{...args,action:'chatAnswer'},true)));
 
 server.registerTool('review_task', {
   description:'Record an acceptance or return for the reviewed version. Requires a configured reviewer name and a reason. Does not move the card.',

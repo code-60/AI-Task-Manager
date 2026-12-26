@@ -34,6 +34,7 @@ interface RecordInfo {
 
 export interface Statement extends RecordInfo {
   text: string;
+  source?: 'chat';
   supersededAt: number | null;
 }
 

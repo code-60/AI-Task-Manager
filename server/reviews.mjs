@@ -23,9 +23,11 @@ const reviewFields = z.object({
   tasks: z.array(short).max(2000),
 }).partial();
 
+const answer = z.object({ questionId: z.uuid(), text: requiredText });
 const actions = {
   ask: z.object({ text: requiredText, options: z.array(requiredText).max(20).default([]) }),
-  answer: z.object({ questionId: z.uuid(), text: requiredText }),
+  answer,
+  chatAnswer: answer.extend({ version: z.int().positive() }),
   word: z.object({ text: requiredText, replaces: z.uuid().optional() }),
   accept: z.object({ reason: requiredText }),
   return: z.object({ reason: requiredText }),
@@ -74,8 +76,12 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     return row ? JSON.parse(row.data) : structuredClone(emptyReview);
   }
 
+  function hasOpenQuestions(data) {
+    return data.questions.some((question) => !question.answers.length);
+  }
+
   function save(id, data) {
-    const pending = data.questions.some((question) => !question.answers.length);
+    const pending = hasOpenQuestions(data);
     run(`INSERT INTO task_reviews (taskId, data, pending, installed) VALUES (?, ?, ?, ?)
       ON CONFLICT(taskId) DO UPDATE SET data = excluded.data, pending = excluded.pending, installed = excluded.installed`,
     id, JSON.stringify(data), Number(pending), Number(data.installed));
@@ -204,7 +210,7 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
     if (current.archivedAt != null) throw new RequestError(409, 'Сначала восстановите задачу из архива.');
     const projectId = column(current.columnId).projectId;
     const action = body?.action;
-    if (viaMcp && !['ask','accept','return'].includes(action)) throw new RequestError(403, 'Действие недоступно через MCP.');
+    if (viaMcp && !['ask','chatAnswer','accept','return'].includes(action)) throw new RequestError(403, 'Действие недоступно через MCP.');
     if (typeof action !== 'string' || !Object.hasOwn(actions, action)) throw new RequestError(400, 'Выберите действие.');
     checkVersion(id, body.version);
     const fields = parse(actions[action], body);
@@ -225,12 +231,20 @@ export function createReviews({ db, run, get, all, transaction, RequestError, ta
         data.questions.push({ ...entry, ...fields, answers: [] });
         event = 'Задан вопрос владельцу';
         break;
+      case 'chatAnswer':
       case 'answer': {
         const question = data.questions.find((item) => item.id === fields.questionId);
         if (!question) throw new RequestError(404, 'Вопрос не найден.');
+        const fromChat = action === 'chatAnswer';
+        if (fromChat && viaMcp && !author) throw new RequestError(400, 'Укажите имя сессии.');
+        if (fromChat && question.answers.length) throw new RequestError(409, 'На этот вопрос уже ответили.');
+        const wasOpen = !question.answers.length;
         supersede(question.answers, now);
-        question.answers.push({ ...entry, text: fields.text, supersededAt: null });
-        event = 'Сохранён ответ на вопрос';
+        question.answers.push({ ...entry, text: fields.text, supersededAt: null, ...(fromChat ? {source:'chat'} : {}) });
+        if (wasOpen && !hasOpenQuestions(data) && JSON.parse(current.wait)?.type === 'owner') {
+          run("UPDATE tasks SET state='free', wait=NULL, stateSince=? WHERE id=?",now,id);
+        }
+        event = fromChat ? 'Записан ответ владельца из чата' : 'Сохранён ответ на вопрос';
         break;
       }
       case 'word':

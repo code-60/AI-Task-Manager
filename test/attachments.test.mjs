@@ -584,7 +584,7 @@ test('serves and reserves project cards through MCP with notes and original file
   const [client, rival] = await Promise.all([connect(), connect()]);
   const tools = (await client.listTools()).tools.map((tool) => tool.name);
   for (const name of ['list_projects','list_tasks','get_note','get_task','claim_task','recover_claim','submit_task','read_attachment',
-    'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file','review_task']) assert.ok(tools.includes(name));
+    'create_task','update_task','set_task_state','move_task','search_tasks','add_entry','attach_file','review_task','record_chat_answer']) assert.ok(tools.includes(name));
   const call = (name, args) => client.callTool({ name, arguments: args });
   const payload = (result) => {
     assert.equal(Boolean(result.isError), false, result.content[0]?.text);
@@ -816,6 +816,19 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(revised.review.questions.length,1);
   assert.equal(revised.review.kind,'release');
   assert.equal(revised.review.questions[0].answers.length,0);
+  const fromChat = {...scopePrivate,questionId:asked.questionId,version:revised.version,author:'Blue',text:'  Yes, option B  '};
+  for (const patch of [{author:''},{text:' '},{version:asked.task.version},{questionId:randomUUID()},{taskId:task.id,version:returned.version}]) {
+    assert.ok((await call('record_chat_answer',{...fromChat,...patch})).isError);
+  }
+  const answer = receipt(await call('record_chat_answer',fromChat));
+  assert.ok((await call('record_chat_answer',{...fromChat,version:answer.task.version})).isError);
+  const answered = await card(scopePrivate);
+  assert.equal(answered.ownerPending,false);
+  assert.equal(answered.review.questions[0].answers.length,1);
+  const reply = answered.review.questions[0].answers[0];
+  assert.equal(reply.text,fromChat.text);
+  assert.equal(reply.source,'chat');
+  assert.equal(reply.author,'Blue');
   const exported = base+'/tasks/'+internal.id+'/export/';
   assert.equal((await (await fetch(exported+'markdown')).text()).includes('internal-image.png'),false);
   assert.equal(Buffer.from(await (await fetch(exported+'zip')).arrayBuffer()).includes('internal-image.png'),false);

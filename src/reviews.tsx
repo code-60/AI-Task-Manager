@@ -123,7 +123,7 @@ function CheckEditor({ check, task, change, remove, ready, onAction }: Controls 
 function Records({ entries, replace }: { entries: Statement[]; replace?: (id: string) => void }) {
   return entries.map((entry) => <div className="review-list" key={entry.id}>
     <p>{entry.text}</p>
-    <small>{by(entry)} · {entry.supersededAt ? `Заменено ${date(entry.supersededAt)}` : 'Действует'}</small>
+    <small>{entry.source === 'chat' && 'Ответ из чата · '}{by(entry)} · {entry.supersededAt ? `Заменено ${date(entry.supersededAt)}` : 'Действует'}</small>
     {replace && !entry.supersededAt && <button type="button" className="button secondary" onClick={() => replace(entry.id)}>Заменить</button>}
   </div>);
 }
@@ -131,8 +131,8 @@ function Records({ entries, replace }: { entries: Statement[]; replace?: (id: st
 function Answer({ question, ready, onAction }: Controls & { question: Question }) {
   const [answer, setAnswer] = useState('');
   useDraft(Boolean(answer.trim()));
-  async function submit(text: string) {
-    if (await onAction({ action: 'answer', questionId: question.id, text })) setAnswer('');
+  async function submit(text: string, action = 'answer') {
+    if (await onAction({ action, questionId: question.id, text })) setAnswer('');
   }
   return <section className="review-box">
     <p><strong>{question.text}</strong></p>
@@ -143,9 +143,13 @@ function Answer({ question, ready, onAction }: Controls & { question: Question }
         onClick={() => void submit(option)}>{option}</button>)}
     </div>
     <Field long label="Свой ответ" value={answer} set={setAnswer} />
-    <button type="button" className="button secondary" disabled={!ready || !answer.trim()} onClick={() => void submit(answer)}>
-      {question.answers.length ? 'Заменить ответ' : 'Ответить'}
-    </button>
+    <div className="review-line">
+      <button type="button" className="button secondary" disabled={!ready || !answer.trim()} onClick={() => void submit(answer)}>
+        {question.answers.length ? 'Заменить ответ' : 'Ответить'}
+      </button>
+      {!question.answers.length && <button type="button" className="button secondary" disabled={!ready || !answer.trim()}
+        onClick={() => void submit(answer, 'chatAnswer')}>Записать ответ из чата</button>}
+    </div>
   </section>;
 }
 
