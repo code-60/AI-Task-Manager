@@ -121,7 +121,7 @@ server.registerTool('get_task', {
 }, ({ projectId, taskId }) => textResult(context(store.mcpContext(projectId, scopedTask({projectId,taskId})))));
 
 server.registerTool('claim_task', {
-  description: 'Take a free card from To Do and move it to In Progress. Pass a taskId or omit it for the first available card. Returns the task, a note index and claimId to keep until submission. Read individual notes with get_note.',
+  description: 'Take a free card from To Do and move it to In Progress. Pass a taskId or omit it for the first available card. An assigned card requires its exact session name, including when taskId is given. Returns the task, a note index and claimId to keep until submission. Read individual notes with get_note.',
   inputSchema: { ...projectScope, taskId: taskRef.optional(), session },
   annotations: { destructiveHint: false },
 }, ({ projectId, taskId, session }) => {

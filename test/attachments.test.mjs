@@ -649,6 +649,19 @@ test('serves and reserves project cards through MCP with notes and original file
   const other = payload(await call('create_task', {...board,title:'Parallel',columnId:todo.id,assignee:'Blue'})).task;
   const ref = {...board,taskId:other.number};
   assert.equal(payload(await call('claim_task',{...board,session:'Red'})).task,null);
+  for (const args of [{...ref,session:'Red'},ref,{...ref,taskId:other.id,session:'Red'}]) {
+    const refused = await call('claim_task',args);
+    assert.ok(refused.isError);
+    assert.match(refused.content[0].text,/назначена другой сессии/);
+  }
+  const unchanged = payload(await call('get_card',ref)).task;
+  assert.equal(unchanged.version,other.version);
+  assert.equal(unchanged.assignee,'Blue');
+  assert.equal(unchanged.columnId,todo.id);
+  assert.equal(unchanged.agent,null);
+  const owned = payload(await call('claim_task',{...ref,session:'Blue'}));
+  assert.equal(owned.task.assignee,'Blue');
+  payload(await call('submit_task',{...ref,claimId:owned.claimId,report:'Released',outcome:'release'}));
   assert.equal(payload(await call('get_task',ref)).task.id,other.id);
   assert.equal(payload(await call('get_task',{...ref,taskId:other.id.slice(0,8)})).task.id,other.id);
   payload(await call('add_entry',{...ref,text:'Интеграция',author:'Blue'}));

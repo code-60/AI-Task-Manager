@@ -161,6 +161,8 @@ test('project pause, assignment, wait state and start date are respected for ses
   assert.equal(store.claimMcpTask(id),null);
   store.editTask(task.id,{notBefore:null,assignee:'One'});
   assert.equal(store.claimMcpTask(id,undefined,'Two'),null);
+  assert.throws(() => store.claimMcpTask(id,task.id,'Two'),{status:409});
+  assert.throws(() => store.claimMcpTask(id,task.id),{status:409});
   const claimed = store.claimMcpTask(id,undefined,'One');
   assert.equal(claimed.task.state,'doing');
   assert.equal(claimed.task.priority,'urgent');
@@ -182,6 +184,9 @@ test('legacy readers see only shared files and cannot claim another session’s 
     assert.throws(() => legacy.prepare(`
       INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt)
       VALUES (?, ?, 'mcp', ?, 'running', ?)`).run(randomUUID(),task.id,root,Date.now()), /Переподключите/);
+    assert.throws(() => legacy.prepare(`
+      INSERT INTO agent_runs (id, taskId, provider, codeDirectory, state, createdAt, session)
+      VALUES (?, ?, 'mcp', ?, 'running', ?, ?)`).run(randomUUID(),task.id,root,Date.now(),'Two'), /другой сессии/);
     assert.equal(store.taskDetails(task.id).agentRun,null);
     legacy.prepare('UPDATE tasks SET updatedAt=updatedAt+1 WHERE id=?').run(task.id);
     assert.equal(store.taskDetails(task.id).version,task.version+1);

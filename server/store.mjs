@@ -194,6 +194,13 @@ export function openStore(filename) {
       ) BEGIN
         SELECT RAISE(ABORT, 'Карточка недоступна. Переподключите MCP.');
       END;
+      -- Already-open MCP v2 processes do not check assignee on direct claims.
+      CREATE TRIGGER IF NOT EXISTS protect_assigned_claim BEFORE INSERT ON agent_runs
+      WHEN NEW.provider='mcp' AND NEW.session IS NOT NULL AND EXISTS (
+        SELECT 1 FROM tasks WHERE id=NEW.taskId AND assignee<>'' AND assignee<>NEW.session
+      ) BEGIN
+        SELECT RAISE(ABORT, 'Карточка назначена другой сессии.');
+      END;
       CREATE TRIGGER IF NOT EXISTS legacy_version AFTER UPDATE OF updatedAt ON tasks
       WHEN NEW.version=OLD.version AND NEW.updatedAt IS NOT OLD.updatedAt BEGIN
         UPDATE tasks SET version=version+1 WHERE id=NEW.id;
@@ -1030,7 +1037,12 @@ export function openStore(filename) {
     claimMcpTask(projectId, taskId, session = '') {
       return transaction(() => {
         const selected = mcpProject(projectId);
-        if (taskId) mcpTask(projectId, taskId);
+        if (taskId) {
+          const { assignee } = mcpTask(projectId, taskId);
+          if (assignee && assignee !== session) {
+            throw new RequestError(409, 'Карточка назначена другой сессии. Проверьте имя session и исполнителя.');
+          }
+        }
         const candidate = get(`
           SELECT t.* FROM tasks t JOIN columns c ON c.id = t.columnId JOIN projects p ON p.id=c.projectId LEFT JOIN agent_runs j ON j.taskId = t.id
           WHERE c.projectId = ? AND c.name = 'К выполнению' AND c.isPlanning = 0 AND t.archivedAt IS NULL
