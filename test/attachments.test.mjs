@@ -590,6 +590,14 @@ test('serves and reserves project cards through MCP with notes and original file
     assert.equal(Boolean(result.isError), false, result.content[0]?.text);
     return JSON.parse(result.content[0].text);
   };
+  // A write receipt must stay small regardless of card text, history or file count.
+  const receipt = (result) => {
+    const saved = payload(result);
+    assert.deepEqual(Object.keys(saved.task).sort(),['number','state','version']);
+    assert.ok(result.content[0].text.length < 200);
+    return saved;
+  };
+  const card = async (ref) => payload(await call('get_card',ref)).task;
   const scope = { projectId: project.id, taskId: task.id };
   assert.deepEqual(payload(await call('list_projects', {})).projects.map(({ id }) => id), [project.id]);
   assert.ok((await call('list_tasks', { projectId: privateProject.id })).isError);
@@ -640,14 +648,18 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.deepEqual(claimed.notes,view.notes);
   assert.ok((await call('submit_task', { ...scope, claimId: randomUUID(), outcome: 'review', report: 'Wrong claim' })).isError);
   const report = { ...scope, claimId: claimed.claimId, outcome: 'review', report: 'Reviewed the image' };
-  const completed = payload(await call('submit_task', report)).task;
-  assert.equal(completed.columnId, review.id);
-  assert.equal(payload(await call('submit_task', report)).task.agent.report, 'Reviewed the image');
+  const completed = receipt(await call('submit_task', report)).task;
+  assert.equal((await card(scope)).columnId, review.id);
+  assert.deepEqual(receipt(await call('submit_task', report)).task,completed);
+  assert.equal((await card(scope)).agent.report, 'Reviewed the image');
   assert.equal((await (await fetch(base + '/tasks/' + task.id)).json()).agentRun.state, 'succeeded');
 
   const board = {projectId:project.id};
-  const other = payload(await call('create_task', {...board,title:'Parallel',columnId:todo.id,assignee:'Blue'})).task;
-  const ref = {...board,taskId:other.number};
+  const created = receipt(await call('create_task', {...board,title:'Parallel',columnId:todo.id,assignee:'Blue',description:'x'.repeat(19000)})).task;
+  const ref = {...board,taskId:created.number};
+  const other = await card(ref);
+  assert.equal(other.description.length,19000);
+  assert.equal(other.version,created.version);
   assert.equal(payload(await call('claim_task',{...board,session:'Red'})).task,null);
   for (const args of [{...ref,session:'Red'},ref,{...ref,taskId:other.id,session:'Red'}]) {
     const refused = await call('claim_task',args);
@@ -661,35 +673,45 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.equal(unchanged.agent,null);
   const owned = payload(await call('claim_task',{...ref,session:'Blue'}));
   assert.equal(owned.task.assignee,'Blue');
-  payload(await call('submit_task',{...ref,claimId:owned.claimId,report:'Released',outcome:'release'}));
+  receipt(await call('submit_task',{...ref,claimId:owned.claimId,report:'Released',outcome:'release'}));
   assert.equal(payload(await call('get_task',ref)).task.id,other.id);
   assert.equal(payload(await call('get_task',{...ref,taskId:other.id.slice(0,8)})).task.id,other.id);
-  payload(await call('add_entry',{...ref,text:'Интеграция',author:'Blue'}));
+  const logged = receipt(await call('add_entry',{...ref,text:'Интеграция'+'x'.repeat(19000),author:'Blue'}));
+  assert.equal(logged.entryId,(await card(ref)).entries[0].id);
+  receipt(await call('mark_entry',{...ref,entryId:logged.entryId,obsolete:false,author:'Blue'}));
   assert.equal(payload(await call('search_tasks',{...board,q:'грац'})).tasks[0].id,other.id);
   const stale = await call('update_task',{...ref,version:other.version,title:'Stale'});
   assert.equal(stale.isError,true);
   assert.equal(JSON.parse(stale.content[0].text).status,409);
+  assert.deepEqual(Object.keys(JSON.parse(stale.content[0].text).task).sort(),['number','state','version']);
+  assert.ok(stale.content[0].text.length < 300);
   const single = payload(await call('get_card',ref));
   assert.equal(single.task.id,other.id);
   assert.equal(single.notes,undefined);
   const plan = payload(await call('update_planning',{...board,change:{action:'createIdea',title:'Example'}}));
   assert.equal(plan.ideas.length,1);
   assert.equal(payload(await call('get_planning',board)).ideas[0].id,plan.ideas[0].id);
-  const edited = payload(await call('update_task',{...ref,tags:['draft']})).task;
-  assert.equal(edited.title,other.title);
-  assert.equal(payload(await call('set_task_state',{...ref,state:'doing',now:'Testing'})).task.now,'Testing');
-  const moved = payload(await call('move_task',{...ref,columnId:review.name})).task;
+  const edited = receipt(await call('update_task',{...ref,tags:['draft']})).task;
+  assert.equal(edited.number,other.number);
+  assert.equal((await card(ref)).title,other.title);
+  assert.equal(receipt(await call('set_task_state',{...ref,state:'doing',now:'Testing'})).task.state,'doing');
+  assert.equal(receipt(await call('move_task',{...ref,columnId:review.name})).task.state,'free');
+  const moved = await card(ref);
   assert.equal(moved.columnId,review.id);
   assert.equal(moved.state,'free');
   assert.equal(moved.assignee,'Blue');
   assert.equal(moved.now,'Testing');
-  const resumed = payload(await call('update_task',{...ref,columnId:working.id,state:'doing'})).task;
-  const done = payload(await call('move_task',{...ref,columnId:columns.at(-1).id,version:resumed.version})).task;
+  const resumed = receipt(await call('update_task',{...ref,columnId:working.id,state:'doing'})).task;
+  const done = receipt(await call('move_task',{...ref,columnId:columns.at(-1).id,version:resumed.version})).task;
   assert.equal(done.state,'free');
   assert.equal(done.version,resumed.version+1);
-  assert.equal(done.assignee,'Blue');
+  assert.equal((await card(ref)).assignee,'Blue');
   await writeFile(join(source,'check.png'),png);
-  assert.equal(payload(await call('attach_file',{...ref,path:'check.png'})).task.attachments.length,1);
+  const upload = receipt(await call('attach_file',{...ref,path:'check.png'}));
+  assert.equal(upload.attachmentId,(await card(ref)).attachments[0].id);
+  const restricted = receipt(await call('attach_file',{...ref,path:'check.png',private:true}));
+  assert.equal(restricted.attachmentId,undefined);
+  assert.equal((await card(ref)).attachments.length,1);
   assert.ok((await call('attach_file',{...ref,path:join(dataDirectory,'tasks.sqlite')})).isError);
   const worktree = join(source,'.claude','worktrees','Blue');
   const outside = join(dirname(dataDirectory),'shared');
@@ -705,8 +727,8 @@ test('serves and reserves project cards through MCP with notes and original file
   const settings = (fields) => fetch(base+'/projects/'+project.id,{
     method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(fields),
   });
-  const preview = payload(await attach('.claude/worktrees/Blue/preview.png'));
-  assert.equal(preview.task.attachments.at(-1).filename,'preview.png');
+  receipt(await attach('.claude/worktrees/Blue/preview.png'));
+  assert.equal((await card(ref)).attachments.at(-1).filename,'preview.png');
   assert.ok((await attach('.claude/settings.json')).isError);
   assert.ok((await attach(join(worktree,'.env'))).isError);
   const document = join(outside,'document.pdf');
@@ -720,7 +742,8 @@ test('serves and reserves project cards through MCP with notes and original file
   assert.deepEqual(folders.attachmentDirectories, allowed.attachmentDirectories);
   const preserved = await (await settings({description:'Updated'})).json();
   assert.deepEqual(preserved.attachmentDirectories,allowed.attachmentDirectories);
-  assert.equal(payload(await attach(document)).task.attachments.at(-1).filename,'document.pdf');
+  receipt(await attach(document));
+  assert.equal((await card(ref)).attachments.at(-1).filename,'document.pdf');
   assert.ok((await attach(join(outside,'link'))).isError);
   assert.ok((await attach(join(outside,'file.pem'))).isError);
   const isolated = await create('/columns/'+(await (await fetch(base+'/projects/'+otherProject.id)).json()).columns[0].id+'/tasks',{title:'Separate'});
@@ -734,7 +757,9 @@ test('serves and reserves project cards through MCP with notes and original file
   for (const fields of [{author:'Other'},{reason:' '},{version:undefined},{action:'answer'},{projectId:otherProject.id}]) {
     assert.ok((await call('review_task',{...decision,...fields})).isError);
   }
-  const accepted = payload(await call('review_task',decision)).task;
+  const approval = receipt(await call('review_task',decision)).task;
+  const accepted = await card(scope);
+  assert.equal(accepted.version,approval.version);
   assert.equal(accepted.review.decisions.at(-1).result,'accepted');
   assert.equal(accepted.review.decisions.at(-1).author,'QA');
   assert.equal(accepted.columnId,review.id);
@@ -742,7 +767,8 @@ test('serves and reserves project cards through MCP with notes and original file
   const conflict = await call('review_task',revise);
   assert.ok(conflict.isError);
   assert.equal(JSON.parse(conflict.content[0].text).status,409);
-  const returned = payload(await call('review_task',{...revise,version:accepted.version})).task;
+  receipt(await call('review_task',{...revise,version:accepted.version}));
+  const returned = await card(scope);
   assert.ok(returned.review.decisions[0].supersededAt);
   assert.equal(returned.review.decisions.at(-1).result,'returned');
   assert.equal(returned.review.decisions.at(-1).reason,revise.reason);
@@ -757,9 +783,10 @@ test('serves and reserves project cards through MCP with notes and original file
   const scopePrivate = {...board,taskId:internal.id};
   assert.equal(payload(await call('get_task',scopePrivate)).task.attachments.length,0);
   assert.ok((await call('read_attachment',{...scopePrivate,id:internal.attachments[0].id,kind:'task'})).isError);
-  const asked = payload(await call('ask_owner',{...scopePrivate,text:'Check?',options:['A','B']})).task;
-  assert.equal(asked.review.questions.length,1);
-  const revised = payload(await call('update_task',{...scopePrivate,review:{questions:[],kind:'release'}})).task;
+  const asked = receipt(await call('ask_owner',{...scopePrivate,text:'Check?',options:['A','B']}));
+  assert.equal(asked.questionId,(await card(scopePrivate)).review.questions[0].id);
+  receipt(await call('update_task',{...scopePrivate,review:{questions:[],kind:'release'}}));
+  const revised = await card(scopePrivate);
   assert.equal(revised.review.questions.length,1);
   assert.equal(revised.review.kind,'release');
   assert.equal(revised.review.questions[0].answers.length,0);
