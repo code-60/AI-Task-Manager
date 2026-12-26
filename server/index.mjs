@@ -1,3 +1,4 @@
+import { hashUpload } from './files.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -103,7 +104,7 @@ async function projectFields(body) {
   const agent = automaticAgent(body?.agent);
   const path = body?.codeDirectory === undefined ? body?.agent?.codeDirectory : body.codeDirectory;
   const designFile = await projectDesignFile(body?.designFile);
-  return { name, description, color, designFile, agent, codeDirectory: await projectCodeDirectory(path, dataPath) };
+  return { name, description, color, designFile, agent, reviewers:body?.reviewers, codeDirectory: await projectCodeDirectory(path, dataPath) };
 }
 
 api.get('/projects', (_request, response) => response.json(store.projects()));
@@ -160,6 +161,9 @@ api.param('id', (request, _response, next, ref) => {
   if (request.path.startsWith('/tasks/')) request.params.id = store.resolveTask(ref);
   next();
 });
+api.post('/tasks/:id/review', (request, response) => {
+  response.json(store.reviewAction(request.params.id,request.body));
+});
 api.post('/tasks/:id/entries', (request, response) => {
   response.status(201).json(store.addEntry(request.params.id, request.body));
 });
@@ -191,13 +195,6 @@ const uploadOptions = {
   }),
   defParamCharset: 'utf8',
   limits: { files: 20, fileSize: 500 * 1024 * 1024, fields: 0 },
-  fileFilter: (_request, file, callback) => {
-    if (allowedMedia.has(file.mimetype)) {
-      callback(null, true);
-    } else {
-      callback(new RequestError(415, 'Поддерживаются фотографии, видео и аудиофайлы.'));
-    }
-  },
 };
 
 const uploadFiles = multer(uploadOptions).array('files', 20);
@@ -207,7 +204,6 @@ const uploadTask = multer({
 }).array('files', 20);
 const uploadNote = multer({
   ...uploadOptions,
-  fileFilter: undefined,
   limits: { ...uploadOptions.limits, fields: 1, fieldSize: 1024 * 1024 },
 }).array('files', 20);
 
@@ -224,6 +220,16 @@ function taskFields(request) {
   return formDetails(request, 'Данные задачи повреждены.');
 }
 
+async function hashTaskFiles(request, _response, next) {
+  try {
+    for (const file of request.files ?? []) file.sha256 = await hashUpload(file.path);
+    next();
+  } catch (error) {
+    for (const file of request.files ?? []) rmSync(file.path,{force:true});
+    throw error;
+  }
+}
+
 function withUploadedFiles(request, operation) {
   const files = request.files ?? [];
   try {
@@ -232,6 +238,7 @@ function withUploadedFiles(request, operation) {
       storedName: file.filename,
       mime: file.mimetype,
       size: file.size,
+      sha256: file.sha256,
     })));
   } catch (error) {
     for (const file of files) rmSync(file.path, { force: true });
@@ -239,11 +246,11 @@ function withUploadedFiles(request, operation) {
   }
 }
 
-api.post('/columns/:id/tasks', uploadTask, (request, response) => {
+api.post('/columns/:id/tasks', uploadTask, hashTaskFiles, (request, response) => {
   const created = withUploadedFiles(request, (files) => store.createTask(request.params.id, taskFields(request), files));
   response.status(201).json(created);
 });
-api.patch('/tasks/:id', uploadTask, (request, response) => {
+api.patch('/tasks/:id', uploadTask, hashTaskFiles, (request, response) => {
   const updated = withUploadedFiles(request, (files) => store.editTask(request.params.id, taskFields(request), files));
   response.json(updated);
 });
@@ -251,7 +258,7 @@ api.patch('/tasks/:id', uploadTask, (request, response) => {
 api.post('/tasks/:id/attachments', (request, _response, next) => {
   store.taskDetails(request.params.id);
   next();
-}, uploadFiles, (request, response) => {
+}, uploadFiles, hashTaskFiles, (request, response) => {
   if (!request.files?.length) throw new RequestError(400, 'Добавьте хотя бы один файл.');
   const updated = withUploadedFiles(request, (files) => store.addAttachments(request.params.id, files));
   response.status(201).json(updated);
@@ -290,8 +297,7 @@ api.get('/attachments/:id/thumbnail', async (request, response) => {
   }
 });
 api.patch('/attachments/:id', (request, response) => {
-  const caption = readText(request.body?.caption, 'Подпись', 500);
-  response.json(store.editAttachment(request.params.id, caption));
+  response.json(store.editAttachment(request.params.id, request.body));
 });
 api.delete('/attachments/:id', (request, response) => {
   store.removeAttachment(request.params.id);

@@ -1,3 +1,4 @@
+import type { ReviewData } from '../shared/reviews';
 import type { JSONContent } from '@tiptap/core';
 
 export const colors = [
@@ -12,6 +13,7 @@ export type ProjectColor = (typeof colors)[number]['value'];
 
 export interface ProjectFields {
   name: string;
+  reviewers?: string[];
   description: string;
   color: ProjectColor;
   codeDirectory?: string | null;
@@ -52,6 +54,8 @@ export interface Project extends ProjectFields {
 }
 
 export interface Attachment {
+  private: boolean;
+  sha256: string;
   id: string;
   filename: string;
   mime: string;
@@ -89,6 +93,8 @@ export interface TaskSummary extends Work {
 export interface Task extends Omit<TaskSummary, 'attachmentCount' | 'photoId'> {
   projectId: string;
   archivedAt: number | null;
+  review: ReviewData;
+  figTask: string;
   entries: Entry[];
   history: Change[];
   description: string;
@@ -183,7 +189,7 @@ export async function save<T>(path: string, method: 'POST' | 'PATCH', value: obj
 
 export async function saveTask(
   taskId: string | undefined,
-  fields: Pick<Task, 'title' | 'description' | 'columnId'> & Work & { tags?: string[]; version?: number; author?: string },
+  fields: Pick<Task, 'title' | 'description' | 'columnId'> & Work & { tags?: string[]; version?: number; author?: string; review?: ReviewData; figTask?:string; privateFiles?:number[] },
   files: File[],
 ): Promise<Task> {
   const path = taskId ? `/tasks/${taskId}` : `/columns/${fields.columnId}/tasks`;

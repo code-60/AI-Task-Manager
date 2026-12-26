@@ -641,6 +641,23 @@ test('serves and reserves project cards through MCP with notes and original file
   await writeFile(join(source,'check.png'),png);
   assert.equal(payload(await call('attach_file',{...ref,path:'check.png'})).task.attachments.length,1);
   assert.ok((await call('attach_file',{...ref,path:join(dataDirectory,'tasks.sqlite')})).isError);
+  const hidden = await fetch(base+'/columns/'+planning.id+'/tasks',{
+    method:'POST',body:draft({title:'Private',privateFiles:[0]},'internal-image.png')
+  });
+  const internal = await hidden.json();
+  assert.equal(internal.attachments[0].private,true);
+  const scopePrivate = {...board,taskId:internal.id};
+  assert.equal(payload(await call('get_task',scopePrivate)).task.attachments.length,0);
+  assert.ok((await call('read_attachment',{...scopePrivate,id:internal.attachments[0].id,kind:'task'})).isError);
+  const asked = payload(await call('ask_owner',{...scopePrivate,text:'Check?',options:['A','B']})).task;
+  assert.equal(asked.review.questions.length,1);
+  const revised = payload(await call('update_task',{...scopePrivate,review:{questions:[],kind:'release'}})).task;
+  assert.equal(revised.review.questions.length,1);
+  assert.equal(revised.review.kind,'release');
+  assert.equal(revised.review.questions[0].answers.length,0);
+  const exported = base+'/tasks/'+internal.id+'/export/';
+  assert.equal((await (await fetch(exported+'markdown')).text()).includes('internal-image.png'),false);
+  assert.equal(Buffer.from(await (await fetch(exported+'zip')).arrayBuffer()).includes('internal-image.png'),false);
 });
 
 test('parallel PATCH requests preserve data, return conflicts and keep independent entries',async (context) => {
@@ -672,4 +689,29 @@ test('parallel PATCH requests preserve data, return conflicts and keep independe
   assert.equal((await (await patch({state:'waiting', wait:{type:'date',target:'2000-02-29'}})).json()).ready,true);
   assert.equal((await (await patch({state:'waiting',wait:{type:'owner',asked:true}})).json()).ownerPending,true);
   assert.equal((await (await patch({state:'free'})).json()).wait,null);
+});
+
+test('downloads documents safely, keeps hashes and limits review to the configured names',async (context) => {
+  const {base,columns,create} = await startServer(context);
+  const project = await create('/projects',{name:'Release',reviewers:['QA']});
+  const {columns:[planning]} = await (await fetch(base+'/projects/'+project.id)).json();
+  const form = new FormData();
+  form.append('details',JSON.stringify({title:'Delivery',review:{kind:'release'}}));
+  for (const name of ['book.xlsx','doc.pdf','source.zip']) form.append('files',new Blob(['abc']),name);
+  const response = await fetch(base+'/columns/'+planning.id+'/tasks',{method:'POST',body:form});
+  assert.equal(response.status,201);
+  const task = await response.json();
+  assert.equal(task.attachments.length,3);
+  const attachment = task.attachments[0];
+  assert.equal(attachment.sha256,'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  const download = await fetch(base+'/attachments/'+attachment.id);
+  assert.ok(download.headers.get('content-disposition').includes('attachment'));
+  assert.equal(await download.text(),'abc');
+  const accept = (author) => fetch(base+'/tasks/'+task.number+'/review',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'accept',reason:'OK',author})});
+  assert.equal((await accept('Nobody')).status,403);
+  assert.equal((await accept('QA')).status,200);
+  assert.equal((await fetch(base+'/attachments/'+attachment.id,{method:'DELETE'})).status,204);
+  const current = await (await fetch(base+'/tasks/'+task.id)).json();
+  assert.ok(current.review.decisions[0].supersededAt);
 });

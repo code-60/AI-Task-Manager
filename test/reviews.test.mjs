@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { openStore } from '../server/store.mjs';
+
+function fixture(context) {
+  const dir = mkdtempSync(join(tmpdir(), 'task-reviews-'));
+  const uploads = join(dir, 'attachments');
+  mkdirSync(uploads);
+  const store = openStore(join(dir, 'tasks.sqlite'));
+  context.after(() => {
+    store.close();
+    rmSync(dir, { force: true, recursive: true });
+  });
+  const project = store.createProject({ name: 'Review tests', description: '', color: 'iris', reviewers: ['QA'] });
+  const { columns } = store.board(project.id);
+  const planning = columns.find((column) => column.isPlanning).id;
+  const create = (review = {}, files = []) => store.createTask(planning, { title: 'Sample', review }, files);
+  const image = () => {
+    const storedName = randomUUID();
+    const data = Buffer.from(storedName);
+    writeFileSync(join(uploads, storedName), data);
+    return {
+      storedName, filename: 'test.png', size: data.length, private: true, mime: 'image/png',
+      sha256: createHash('sha256').update(data).digest('hex'),
+    };
+  };
+  return { store, project, planning, create, image, uploads };
+}
+
+test('a feature has platform children and scoped references without cycles', (context) => {
+  const { create, store } = fixture(context);
+  const feature = create({ kind: 'feature' });
+  const platforms = ['server', 'mac', 'windows', 'iphone', 'android'];
+  for (const platform of platforms) store.reviewAction(feature.id, { action: 'child', platform });
+  const { children } = store.taskDetails(feature.id).review;
+  assert.deepEqual(children.map((row) => row.platform), platforms);
+  const child = store.taskDetails(children[0].number);
+  assert.equal(child.review.parent, feature.number);
+  store.editTask(child.id, { review: { stage: 'built', buildVersion: '3' } });
+  assert.equal(store.taskDetails(feature.id).review.children[0].stage, 'built');
+  assert.throws(() => store.editTask(feature.id, { review: { parent: child.id } }), { status: 400 });
+  const second = store.createProject({ name: 'Second', color: 'iris', description: '' });
+  const foreign = store.createTask(store.board(second.id).columns[0].id, { title: 'Foreign' });
+  assert.throws(() => store.editTask(child.id, { review: { duplicateOf: foreign.number } }), { status: 404 });
+  const linked = create({ duplicateOf: feature.id, derivedFrom: child.id.slice(0, 8) });
+  assert.equal(linked.review.derivedFrom, child.number);
+  assert.equal(linked.review.duplicateOf, feature.number);
+});
+
+test('owner answers survive task patches, cannot be supplied by MCP and never enqueue work', (context) => {
+  const { store, create } = fixture(context);
+  const { id } = create();
+  const asked = store.reviewAction(id, { action: 'ask', text: 'Options?', options: ['A', 'B'] }, true);
+  const questionId = asked.review.questions[0].id;
+  assert.equal(asked.ownerPending, true);
+  const first = { action: 'answer', text: '  A \n', questionId };
+  assert.throws(() => store.reviewAction(id, first, true), { status: 403 });
+  assert.throws(() => store.reviewAction(id, { action: 'word', text: 'X' }, true), { status: 403 });
+  const answered = store.reviewAction(id, first);
+  assert.equal(answered.ownerPending, false);
+  assert.equal(answered.agentRun, null);
+  assert.equal(answered.columnId, asked.columnId);
+  assert.equal(answered.review.questions[0].answers[0].author, null);
+  assert.throws(() => store.reviewAction(id, { ...first, version: asked.version }), { status: 409 });
+  store.reviewAction(id, { ...first, text: 'B' });
+  const word = store.reviewAction(id, { action: 'word', text: '  One  ' }).review.words[0];
+  store.reviewAction(id, { action: 'word', text: 'Two', replaces: word.id });
+  const { review } = store.editTask(id, { review: { questions: [], words: [], stage: 'verified' } });
+  assert.deepEqual(review.questions[0].answers.map((item) => item.text), ['  A \n', 'B']);
+  assert.ok(review.questions[0].answers[0].supersededAt);
+  assert.equal(review.questions[0].answers[1].supersededAt, null);
+  assert.deepEqual(review.words.map((item) => item.text), ['  One  ', 'Two']);
+  assert.ok(review.words[0].supersededAt);
+});
+
+test('decisions require a reviewer, a reason and a precise target, with permanent history', (context) => {
+  const { store, create, image } = fixture(context);
+  const { id } = create();
+  const accept = { action: 'accept', author: 'QA', reason: 'Checked' };
+  assert.throws(() => store.reviewAction(id, accept), { status: 400 });
+  const commit = 'a'.repeat(40);
+  store.editTask(id, { review: { commit } });
+  assert.throws(() => store.reviewAction(id, { ...accept, author: 'Other' }), { status: 403 });
+  assert.throws(() => store.reviewAction(id, { ...accept, action: 'return', reason: ' ' }), { status: 400 });
+  assert.throws(() => store.reviewAction(id, accept, true), { status: 403 });
+  const accepted = store.reviewAction(id, accept);
+  assert.equal(accepted.review.decisions[0].commit, commit);
+  assert.equal(accepted.review.decisions[0].supersededAt, null);
+  store.editTask(id, { review: { commit: 'b'.repeat(40) } });
+  const restored = store.editTask(id, { review: { commit, decisions: [] } });
+  assert.ok(restored.review.decisions[0].supersededAt);
+  store.editTask(id, { figTask: 't-123' });
+  assert.throws(() => store.reviewAction(id, accept), { status: 409 });
+  const first = image();
+  const other = create({}, [first]);
+  assert.deepEqual(store.reviewAction(other.id, accept).review.decisions[0].hashes, [first.sha256]);
+  assert.ok(store.addAttachments(other.id, [image()]).review.decisions[0].supersededAt);
+  const returned = store.reviewAction(other.id, { ...accept, action: 'return' });
+  assert.equal(returned.review.decisions.at(-1).result, 'returned');
+});
+
+test('only marking a release installed resolves its dependencies and keeps rollback information', (context) => {
+  const { store, create } = fixture(context);
+  const part = create();
+  const release = create({ kind: 'release', buildVersion: '3', where: 'Test', previous: '2', rollback: 'Restore', tasks: [part.id] });
+  const waiting = create();
+  store.editTask(waiting.id, { state: 'waiting', wait: { type: 'release', target: release.number } });
+  store.editTask(release.id, { review: { installed: true, installedAt: 1 } });
+  assert.equal(store.taskDetails(waiting.id).ready, false);
+  const current = store.reviewAction(release.id, { action: 'install' });
+  assert.ok(current.review.installedAt);
+  assert.equal(store.taskDetails(waiting.id).ready, true);
+  const previous = store.reviewAction(release.id, { action: 'uninstall' }).review.installations[0];
+  assert.equal(previous.rollback, 'Restore');
+  assert.deepEqual(previous.tasks, [part.number]);
+  assert.ok(previous.supersededAt);
+  assert.equal(store.taskDetails(waiting.id).ready, false);
+});
+
+test('failed checks create a planning bug with an independent restricted screenshot', (context) => {
+  const { store, planning, create, image, uploads } = fixture(context);
+  const source = image();
+  const original = create({ buildVersion: '7' }, [source]);
+  const screenshot = original.attachments[0].id;
+  const check = {
+    result: 'failed', text: 'Dialog', expected: 'Opens', actual: 'Closed', steps: 'Click',
+    data: 'Test data', screenshot, checkedAt: 1, bug: 'forged',
+  };
+  assert.throws(() => store.editTask(create().id, { review: { checks: [check] } }), { status: 400 });
+  const tested = store.editTask(original.id, { author: 'QA', review: { checks: [check] } });
+  const result = tested.review.checks[0];
+  assert.equal(result.tester, 'QA');
+  assert.ok(result.checkedAt > 1);
+  assert.throws(() => store.removeAttachment(screenshot), { status: 409 });
+  const action = { action: 'bug', checkId: result.id };
+  const updated = store.reviewAction(original.id, action);
+  const bug = store.taskDetails(updated.review.checks[0].bug);
+  assert.equal(bug.columnId, planning);
+  assert.equal(bug.review.derivedFrom, original.number);
+  assert.equal(bug.review.kind, 'bug');
+  for (const text of ['Click', 'Opens', 'Closed', 'Test data', '7']) assert.ok(bug.description.includes(text));
+  assert.ok(bug.attachments[0].private);
+  assert.equal(store.exportTask(bug.id).attachments.length, 0);
+  const copy = store.attachment(bug.attachments[0].id);
+  assert.notEqual(copy.storedName, source.storedName);
+  assert.deepEqual(readFileSync(join(uploads, copy.storedName)), readFileSync(join(uploads, source.storedName)));
+  assert.throws(() => store.reviewAction(original.id, action), { status: 409 });
+});

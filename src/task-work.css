@@ -26,3 +26,7 @@
   .task-footer .form-actions { flex-wrap:wrap; }
   .task-footer .form-actions .button { font-size:13px; padding:8px; }
 }
+.private-check,.file-digest,.queued-file .work-check { font-size:12px; color:var(--muted); margin-top:4px; }
+.file-digest summary { cursor:pointer; }
+.file-digest code { overflow-wrap:anywhere; user-select:all; }
+.task-fields > div[hidden] { display:none; }

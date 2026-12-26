@@ -1,3 +1,4 @@
+import { hashUpload } from './files.mjs';
 import { randomUUID } from 'node:crypto';
 import { taskSchema, versionSchema } from './work.mjs';
 import { access, readFile, realpath, stat, copyFile, rm } from 'node:fs/promises';
@@ -57,6 +58,13 @@ function attachmentDetails({ id, filename, mime, size, caption, storedName }, ki
 }
 
 function taskSummary({attachments, agentRun, history, ...task}) {
+  if (task.review) {
+    const visible = new Set(attachments.filter((f) => !f.private).map((f) => f.id));
+    for (const check of task.review.checks) {
+      for (const key of ['before','after','screenshot']) if (!visible.has(check[key])) check[key] = '';
+    }
+    for (const record of [...task.review.decisions,...task.review.installations]) delete record.hashes;
+  }
   return {
     ...task,
     agent: agentRun && { provider: agentRun.provider, state: agentRun.state, report: agentRun.message },
@@ -139,11 +147,12 @@ server.registerTool('search_tasks', {
 }, ({projectId,...filters}) => {
   store.mcpProject(projectId);
   if (filters.columnId) filters.columnId = store.mcpColumn(projectId,filters.columnId);
-  return textResult({tasks:store.search(projectId,filters)});
+  const tasks = store.search(projectId,filters).map(({photoId,attachmentCount,...result}) => result);
+  return textResult({tasks});
 });
 
 const fields = {
-  ...taskSchema.shape,
+  ...taskSchema.omit({privateFiles:true}).shape,
   tags:z.array(z.string()).optional(),
   columnId:columnRef.optional(),
 };
@@ -179,6 +188,11 @@ server.registerTool('add_entry', {
   return textResult({entry:saved.entries[0],version:saved.version});
 });
 
+server.registerTool('ask_owner', {
+  description:'Ask the owner a question with optional choices. Only the board UI can record an answer.',
+  inputSchema:{...taskScope,text:z.string().min(1).max(8000),options:z.array(z.string()).optional(),author:session},
+}, (args) => cardResult(store.reviewAction(scopedTask(args),{...args,action:'ask'},true)));
+
 server.registerTool('mark_entry', {
   description: 'Mark a feed entry obsolete or current without deleting it.',
   inputSchema:{...taskScope,entryId:z.uuid(), obsolete:z.boolean(), author:session},
@@ -186,7 +200,7 @@ server.registerTool('mark_entry', {
 
 server.registerTool('attach_file', {
   description:'Attach a regular file from the configured project directory, by absolute or relative path.',
-  inputSchema:{...taskScope,path:z.string().min(1),author:session},
+  inputSchema:{...taskScope,path:z.string().min(1),author:session,private:z.boolean().optional()},
 }, async (args) => {
   const id = scopedTask(args);
   const directory = await realpath(store.mcpProject(args.projectId).codeDirectory);
@@ -205,8 +219,9 @@ server.registerTool('attach_file', {
   const destination = join(dataDirectory,'attachments',storedName);
   await copyFile(file, destination);
   try {
+    const sha256 = await hashUpload(destination);
     if (scopedTask(args) !== id || store.mcpProject(args.projectId).codeDirectory !== directory) throw new Error('Папка изменилась.');
-    const saved = store.addAttachments(id,[{filename,mime,storedName,size:info.size}],args.author);
+    const saved = store.addAttachments(id,[{filename,mime,storedName,size:info.size,sha256,private:args.private}],args.author);
     return cardResult(saved);
   } catch (error) {
     await rm(destination,{force:true});

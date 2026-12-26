@@ -1,3 +1,5 @@
+import { Reviews } from './reviews';
+import { emptyReview, type ReviewData } from '../shared/reviews';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Archive, ChevronDown, Copy, Download, FileAudio, FileImage, FileVideo, Paperclip, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -7,7 +9,7 @@ import { Activity, WorkFields, workOf } from './task-work';
 import { VersionConflict, type Board, type Work } from './api';
 import { ErrorMessage, Modal } from './shared';
 
-type PendingFile = { id: string; file: File };
+type PendingFile = { id: string; file: File; private?:boolean };
 const taskDate = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'medium' });
 const compactTaskDate = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
@@ -35,7 +37,10 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   onClose: () => void;
 }) {
   const [task, setTask] = useState(initialTask);
-  const [section, setSection] = useState<'task'|'work'|'log'>('task');
+  const [section, setSection] = useState<'task'|'work'|'log'|'review'>('task');
+  const [review,setReview] = useState<ReviewData>(initialTask?.review ?? emptyReview);
+  const [reviewDraft,setReviewDraft] = useState(false);
+  const reviewChanged = JSON.stringify(review) !== JSON.stringify(task?.review ?? emptyReview);
   const [entry,setEntry] = useState('');
   const [author,setAuthor] = useState('');
   const [work,setWork] = useState<Work>(() => workOf(initialTask));
@@ -63,7 +68,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   const nextTags = normalizeTaskTags([...tags, tagInput]);
   const tagsChanged = JSON.stringify(nextTags) !== JSON.stringify(task?.tags ?? []);
   const dirty = title !== (task?.title ?? '') || description !== (task?.description ?? '')
-    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged
+    || columnId !== (task?.columnId ?? initialColumnId) || pendingFiles.length > 0 || tagsChanged || reviewChanged
     || JSON.stringify(work) !== JSON.stringify(workOf(task));
   const canExport = Boolean(task) && !dirty;
   const taskId = task?.id;
@@ -86,6 +91,14 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       }
     }
     setWork(updated);
+    if (!keepDraft || !reviewChanged) setReview(fresh.review);
+    else {
+      const merged = {...fresh.review};
+      for (const key of Object.keys(review) as (keyof ReviewData)[]) {
+        if (JSON.stringify(review[key]) !== JSON.stringify(task?.review[key])) Object.assign(merged, {[key]:review[key]});
+      }
+      setReview(merged);
+    }
     setTask(fresh);
     setConflict(undefined);
     setError('');
@@ -116,7 +129,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
 
   function close() {
     if (busy) return;
-    if ((!dirty && !entry.trim()) || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
+    if ((!dirty && !entry.trim() && !reviewDraft) || window.confirm('Закрыть задачу без сохранения изменений?')) onClose();
   }
 
   async function runAction(action: () => Promise<void>) {
@@ -166,6 +179,8 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       await runAction(async () => {
         if (conflict) throw new VersionConflict(conflict);
         const saved = await saveTask(task?.id, {
+          review:reviewChanged ? review : undefined,
+          privateFiles:pendingFiles.flatMap((f,i) => f.private ? [i] : []),
           title, description, columnId, ...work, author, version:task?.version, tags: tagsChanged ? nextTags : undefined,
         }, pendingFiles.map(({ file }) => file));
         adopt(saved);
@@ -243,6 +258,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       <nav className="task-sections" aria-label="Поля карточки">
         <button type="button" aria-pressed={section === 'task'} onClick={() => setSection('task')}>Задача</button>
         <button type="button" aria-pressed={section === 'work'} onClick={() => setSection('work')}>Работа</button>
+        <button type="button" aria-pressed={section === 'review'} onClick={() => setSection('review')}>Проверка и вопросы{task?.ownerPending ? ' •' : ''}</button>
         {task && <button type="button" aria-pressed={section === 'log'} onClick={() => setSection('log')}>Лента и история · {task.entries.length}</button>}
         <label>Автор<input value={author} maxLength={100} placeholder="Имя или сессия" onChange={(e) => setAuthor(e.target.value)} /></label>
       </nav>
@@ -250,7 +266,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
         <strong>Есть новая версия №{conflict.version}. Ваш черновик остаётся в этом окне.</strong>
         <details><summary>Посмотреть свежие данные</summary>
           <pre>{[conflict.title, conflict.description, conflict.tags.join(', '),columns.find(c => c.id === conflict.columnId)?.name,
-            conflict.assignee,conflict.now,conflict.next,conflict.state,conflict.wait?.target].join('\n')}</pre>
+            conflict.assignee,conflict.now,conflict.next,conflict.state,conflict.wait?.target, JSON.stringify(conflict.review,null,2)].join('\n')}</pre>
         </details>
         <button className="button secondary" type="button" onClick={() => adopt(conflict,true)}>Перенести мои правки в новую версию</button>
         <button className="button secondary" type="button" onClick={() => {
@@ -260,6 +276,16 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
       <div className="task-modal-content">
         <form id={formId} className="task-fields" onSubmit={(event) => { void submit(event); }}>
 
+          <div hidden={section !== 'review'}>
+            <Reviews task={task} project={project} busy={busy} value={review} onChange={setReview} onDraftChange={setReviewDraft}
+              onAction={(body) => runAction(async () => {
+                if (!task || dirty || conflict) throw new Error('Сначала сохраните изменения карточки.');
+                const fresh = await save<Task>(`/tasks/${task.id}/review`,'POST',{author,...body,version:task.version});
+                adopt(fresh);
+                onChange();
+                setNotice('Сохранено.');
+              })} />
+          </div>
           {section === 'work' && <WorkFields work={work} onChange={setWork} columns={columns} busy={busy} />}
           {section === 'log' && task && <Activity task={task} busy={busy} text={entry} setText={setEntry}
             add={() => void runAction(async () => {
@@ -334,12 +360,14 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
               img: ({ alt }) => <span>{alt}</span>,
             }}>{description}</ReactMarkdown> : <p>Описание пока пустое.</p>}</div>}
           {work.state === 'free' && <p className="work-hint">Во вкладке «Работа» можно указать исполнителя и состояние.</p>}
+          {!review.checks.length && <p className="work-hint">Добавьте критерии «Готово, когда» во вкладке проверки.</p>}
           </>}
         </form>
 
         <section className="attachments" aria-label="Материалы задачи">
           <h3>Материалы</h3>
-          <input type="file" ref={fileInput} accept="image/*,video/*,audio/*" multiple hidden onChange={(event) => {
+          <p className="work-hint">Закрытые файлы не попадут в экспорт, MCP и задания агентов.</p>
+          <input type="file" ref={fileInput} multiple hidden onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = '';
             queueFiles(files);
@@ -362,7 +390,7 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
             }}
           >
             <Upload size={20} aria-hidden="true" />
-            <p>Перетащите сюда фото, видео или аудио</p>
+            <p>Перетащите сюда файлы любого формата</p>
             <button className="button secondary" type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
               Выбрать файлы
             </button>
@@ -371,10 +399,15 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
             <section className="attachment-section" aria-label="Новые файлы к сохранению">
               <h4>К сохранению <span>{pendingFiles.length}</span></h4>
               <ul className="queued-files">
-                {pendingFiles.map(({ id, file }) => (
+                {pendingFiles.map(({ id, file, private:restricted }) => (
                   <li className="queued-file" key={id}>
                     <Paperclip size={15} aria-hidden="true" />
                     <span title={file.name}>{file.name}</span>
+                    <label className="work-check" title="Данные фирмы, наружу не отдавать">
+                      <input type="checkbox" disabled={busy} checked={!!restricted}
+                        onChange={(e) => setPendingFiles(pendingFiles.map((f) => f.id === id ? {...f,private:e.target.checked} : f))} />
+                      Закрытый
+                    </label>
                     <button className="icon-button" aria-label={`Убрать из очереди ${file.name}`} disabled={busy} onClick={() => {
                       setPendingFiles(pendingFiles.filter((pending) => pending.id !== id));
                       setError('');
@@ -390,8 +423,8 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
               {task.attachments.length ? (
                 <div className="attachment-list">
                   {task.attachments.map((item) => (
-                    <AttachmentCard key={item.id} file={item} disabled={busy} onCaption={(caption) => runAction(async () => {
-                      const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { caption });
+                    <AttachmentCard key={item.id} file={item} disabled={busy} onEdit={(fields) => runAction(async () => {
+                      const updated = await save<Task>(`/attachments/${item.id}`, 'PATCH', { ...fields,author,version:task.version });
                       applyActivity(updated);
                     })} onRemove={() => {
                       if (!window.confirm(`Удалить вложение «${item.filename}»?`)) return;
@@ -442,10 +475,10 @@ export function TaskEditor({ initialTask, initialColumnId, columns, project, onC
   );
 }
 
-function AttachmentCard({ file, disabled, onCaption, onRemove }: {
+function AttachmentCard({ file, disabled, onEdit, onRemove }: {
   file: Attachment;
   disabled: boolean;
-  onCaption: (caption: string) => Promise<boolean>;
+  onEdit: (fields: {caption?:string;private?:boolean}) => Promise<boolean>;
   onRemove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -454,11 +487,12 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
   const url = `/api/attachments/${file.id}`;
   const image = file.mime.startsWith('image/');
   const video = file.mime.startsWith('video/');
-  const FileType = image ? FileImage : video ? FileVideo : FileAudio;
+  const audio = file.mime.startsWith('audio/');
+  const FileType = image ? FileImage : video ? FileVideo : audio ? FileAudio : Paperclip;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!disabled && await onCaption(caption)) setEditing(false);
+    if (!disabled && await onEdit({caption})) setEditing(false);
   }
 
   return (
@@ -467,6 +501,7 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
         {previewError ? <FileType size={28} aria-label="Предпросмотр недоступен" />
           : image ? <a href={url} target="_blank" rel="noreferrer"><img src={`${url}/thumbnail`} alt={file.caption || file.filename} loading="lazy" onError={() => setPreviewError(true)} /></a>
           : video ? <video src={url} controls preload="metadata" aria-label={file.filename} onError={() => setPreviewError(true)} />
+          : !audio ? <a href={url} download={file.filename}><Paperclip size={16} /> Скачать файл</a>
           : <audio src={url} controls preload="metadata" aria-label={file.filename} onError={() => setPreviewError(true)} />}
       </div>
       <div className="attachment-description">
@@ -476,6 +511,12 @@ function AttachmentCard({ file, disabled, onCaption, onRemove }: {
           <button className="icon-button" type="button" disabled={disabled} aria-label={`Подпись к файлу ${file.filename}`} onClick={() => { setCaption(file.caption); setEditing(true); }}><Pencil size={14} /></button>
           <button className="icon-button danger" type="button" disabled={disabled} aria-label={`Удалить ${file.filename}`} onClick={onRemove}><Trash2 size={15} /></button>
         </div>
+        <label className="work-check private-check">
+          <input type="checkbox" disabled={disabled} checked={file.private}
+            onChange={(e) => {void onEdit({private:e.target.checked});}} />
+          Данные фирмы, наружу не отдавать
+        </label>
+        {file.sha256 && <details className="file-digest"><summary>SHA-256</summary><code>{file.sha256}</code></details>}
         {previewError && <p>Оригинал доступен для скачивания.</p>}
         {editing ? (
           <form className="caption-form" onSubmit={(event) => { void submit(event); }}>

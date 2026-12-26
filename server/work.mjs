@@ -20,6 +20,9 @@ export const taskSchema = z.object({
     target: text.max(200).default(''),
     asked: z.boolean().default(false),
   }).nullable(),
+  review: z.record(z.string(),z.unknown()),
+  figTask: text.max(100).regex(/^(?:t-[a-z0-9_-]+)?$/i),
+  privateFiles: z.array(z.int().min(0).max(19)).max(20),
   author: authorSchema,
   version: versionSchema,
 }).partial();

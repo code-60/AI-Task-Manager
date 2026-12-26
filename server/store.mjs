@@ -1,3 +1,6 @@
+import { dirname, join } from 'node:path';
+import { migrateFiles } from './files.mjs';
+import { createReviews } from './reviews.mjs';
 import { assignPrefix, nextNumber, migrateWork, filtersMatch, searchCards, historyRow, taskSchema, authorSchema, entrySchema } from './work.mjs';
 import * as z from 'zod/v4';
 import { randomUUID } from 'node:crypto';
@@ -132,6 +135,10 @@ export function openStore(filename) {
     }
   }
 
+  const fileDirectory = filename === ':memory:' ? null : join(dirname(filename), 'attachments');
+  const reviews = createReviews({ db,run,get,all,transaction,RequestError,task,project,column,attachments,
+    taskDetails,resolveTask,insertTask,touchTask,checkVersion,fileDirectory });
+
   transaction(() => {
     if (!all('PRAGMA table_info(columns)').some(({ name }) => name === 'isPlanning')) {
       db.exec('ALTER TABLE columns ADD COLUMN isPlanning INTEGER NOT NULL DEFAULT 0');
@@ -165,10 +172,24 @@ export function openStore(filename) {
       `);
     }
     migrateWork(db, all, get, run);
+    if (!projectColumns.has('reviewers')) db.exec("ALTER TABLE projects ADD COLUMN reviewers TEXT NOT NULL DEFAULT '[]'");
+    if (!taskColumns.has('figTask')) db.exec("ALTER TABLE tasks ADD COLUMN figTask TEXT NOT NULL DEFAULT ''");
+    migrateFiles(db,all,run,fileDirectory);
+    reviews.migrate();
   });
 
   function project(id) {
-    return requireRow('projects', id, 'Проект не найден.');
+    return projectData(requireRow('projects', id, 'Проект не найден.'));
+  }
+
+  function projectData(row) {
+    return {...row,reviewers:JSON.parse(row.reviewers)};
+  }
+
+  function setReviewers(id, names) {
+    if (names === undefined) return;
+    const list = parse(z.array(z.string().trim().min(1).max(100)).max(100),names);
+    run('UPDATE projects SET reviewers=? WHERE id=?',JSON.stringify([...new Set(list)]),id);
   }
 
   function projectAgent(id) {
@@ -241,7 +262,11 @@ export function openStore(filename) {
   }
 
   function publicAttachment({ storedName, ...details }) {
-    return details;
+    return 'private' in details ? {...details,private:Boolean(details.private)} : details;
+  }
+
+  function sharedFiles(id) {
+    return attachments(id).filter((file) => !file.private);
   }
 
 
@@ -266,9 +291,9 @@ export function openStore(filename) {
     if (waiting?.type === 'date') ready = Date.now() >= new Date(waiting.target + 'T00:00:00').getTime();
     if (waiting?.type === 'task' || waiting?.type === 'release') {
       const target = get('SELECT t.id,c.done FROM tasks t JOIN columns c ON t.columnId=c.id WHERE t.number=?', waiting.target);
-      ready = Boolean(target?.done);
+      ready = waiting.type === 'release' ? Boolean(target && reviews.installed(target.id)) : Boolean(target?.done);
     }
-    return { ...details, tags: JSON.parse(tags), wait: waiting, ready, ownerPending: waiting?.type === 'owner' };
+    return { ...details, tags: JSON.parse(tags), wait: waiting, ready, ownerPending: waiting?.type === 'owner' || reviews.ownerPending(details.id) };
   }
 
   function taskDetails(id) {
@@ -277,7 +302,7 @@ export function openStore(filename) {
     const entries = all('SELECT * FROM entries WHERE taskId=? ORDER BY rowid DESC', id);
     const history = all('SELECT * FROM task_history WHERE taskId=? ORDER BY rowid DESC', id);
     return { ...withTaskTags(selected), projectId: column(selected.columnId).projectId,
-      attachments: attachments(id).map(publicAttachment), agentRun, entries, history };
+      attachments: attachments(id).map(publicAttachment), agentRun, entries, history, review:reviews.read(id) };
   }
 
   function checkVersion(id, version) {
@@ -336,7 +361,9 @@ export function openStore(filename) {
          VALUES (?,?,?,?,?,?,?,?,?)`, id, columnId, title, description, nextTaskPosition(columnId), now, now,
       JSON.stringify(tags), nextNumber(destination.projectId, get));
     writeWork(id, task(id), fields, destination.projectId);
-    insertAttachments(id, files);
+    insertAttachments(id, files,fields.privateFiles);
+    if (fields.figTask) run('UPDATE tasks SET figTask=? WHERE id=?',fields.figTask,id);
+    if (fields.review) reviews.update(id,fields.review,author);
     historyRow(run, id, author, 'Создана в «' + destination.name + '»');
     if (isTodoColumn(destination)) enqueueAgentRun(id, destination.projectId, now);
     return taskDetails(id);
@@ -433,13 +460,17 @@ export function openStore(filename) {
     `, randomUUID(), taskId, agent.provider, agent.codeDirectory, now);
   }
 
-  function insertAttachments(taskId, files) {
+  function insertAttachments(taskId, files, restricted = []) {
+    if (restricted.some((i) => !files[i])) throw new RequestError(400,'Проверьте список закрытых файлов.');
     if (!files.length) return;
+    reviews.filesChanged(taskId);
     const insert = db.prepare(`
-      INSERT INTO attachments (id, taskId, filename, storedName, mime, size) VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO attachments (id, taskId, filename, storedName, mime, size, sha256, private, caption)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    for (const file of files) {
-      insert.run(randomUUID(), taskId, file.filename, file.storedName, file.mime, file.size);
+    for (const [index,file] of files.entries()) {
+      insert.run(randomUUID(),taskId,file.filename,file.storedName,file.mime,file.size,
+        file.sha256 ?? null, Number(Boolean(file.private || restricted.includes(index))), file.caption ?? '');
     }
   }
 
@@ -489,7 +520,7 @@ export function openStore(filename) {
     const current = mcpTask(projectId, taskId);
     return {
       project: selected,
-      task: { ...taskDetails(taskId), column: column(current.columnId).name, attachments: attachments(taskId) },
+      task: { ...taskDetails(taskId), column: column(current.columnId).name, attachments: sharedFiles(taskId) },
       notes: projectNotes(projectId),
     };
   }
@@ -503,9 +534,9 @@ export function openStore(filename) {
         LEFT JOIN columns c ON c.projectId = p.id
         LEFT JOIN tasks t ON t.columnId = c.id AND t.archivedAt IS NULL
         GROUP BY p.id ORDER BY p.createdAt DESC, p.rowid DESC
-    `),
+    `).map(projectData),
 
-    createProject({ name, description, color, designFile = null, codeDirectory, agent }) {
+    createProject({ name, description, color, designFile = null, codeDirectory, agent, reviewers }) {
       return transaction(() => {
         const id = randomUUID();
         run('INSERT INTO projects (id, name, description, color, createdAt, designFile) VALUES (?, ?, ?, ?, ?, ?)',
@@ -517,16 +548,18 @@ export function openStore(filename) {
           insertColumn.run(randomUUID(), id, columnName, position + 1, done);
         }
         updateProjectSettings(id, codeDirectory, agent);
+        setReviewers(id,reviewers);
         return projectDetails(id);
       });
     },
 
-    editProject(id, { name, description, color, designFile, codeDirectory, agent }) {
+    editProject(id, { name, description, color, designFile, codeDirectory, agent, reviewers }) {
       return transaction(() => {
         const previous = project(id);
         run('UPDATE projects SET name = ?, description = ?, color = ?, designFile = ? WHERE id = ?',
           name, description, color, designFile === undefined ? previous.designFile : designFile, id);
         updateProjectSettings(id, codeDirectory, agent);
+        setReviewers(id,reviewers);
         return projectDetails(id);
       });
     },
@@ -666,6 +699,7 @@ export function openStore(filename) {
     },
 
 
+    reviewAction: reviews.action,
     taskDetails: (ref) => taskDetails(resolveTask(ref)),
     resolveTask,
     createTask: (columnId, fields, files) => transaction(() => insertTask(columnId, fields, files)),
@@ -687,7 +721,13 @@ export function openStore(filename) {
         if (nextTags !== current.tags) changed.push('Теги — ' + (tags.join(', ') || 'очищены'));
         if (files.length) changed.push('Добавлены файлы (' + files.length + ')');
         run('UPDATE tasks SET title=?,description=?,tags=? WHERE id=?', title, description, nextTags, id);
-        insertAttachments(id, files);
+        insertAttachments(id, files, fields.privateFiles);
+        if (fields.figTask !== undefined && fields.figTask !== current.figTask) {
+          run('UPDATE tasks SET figTask=? WHERE id=?',fields.figTask,id);
+          reviews.filesChanged(id);
+          changed.push('Изменена связь с макетом');
+        }
+        if (fields.review && reviews.update(id,fields.review,author)) changed.push('Обновлены данные проверки или выпуска');
         if (changed.length) touchTask(id, author, changed.join(' · '), description !== current.description ? current.description : null);
         return taskDetails(id);
       });
@@ -752,12 +792,17 @@ export function openStore(filename) {
 
     attachment,
 
-    editAttachment(id, caption) {
+    editAttachment(id, body) {
       return transaction(() => {
         const selected = attachmentForEdit(id);
-        if (selected.caption !== caption) {
-          run('UPDATE attachments SET caption = ? WHERE id = ?', caption, id);
-          touchTask(selected.taskId, null, 'Изменена подпись к файлу');
+        const fields = parse(z.object({caption:z.string().trim().max(500).optional(),
+          private:z.boolean().optional(),author:authorSchema,version:z.int().optional()}),body);
+        checkVersion(selected.taskId,fields.version);
+        const caption = fields.caption ?? selected.caption;
+        const privacy = Number(fields.private ?? selected.private);
+        if (selected.caption !== caption || selected.private !== privacy) {
+          run('UPDATE attachments SET caption=?,private=? WHERE id=?',caption,privacy,id);
+          touchTask(selected.taskId, fields.author, selected.private !== privacy ? 'Изменена приватность файла' : 'Изменена подпись к файлу');
         }
         return taskDetails(selected.taskId);
       });
@@ -766,6 +811,8 @@ export function openStore(filename) {
     removeAttachment(id) {
       transaction(() => {
         const selected = attachmentForEdit(id);
+        if (reviews.usesFile(selected.taskId,id)) throw new RequestError(409,'Сначала отвяжите снимок в «Готово, когда».');
+        reviews.filesChanged(selected.taskId);
         queueFileDeletions([selected]);
         run('DELETE FROM attachments WHERE id = ?', id);
         touchTask(selected.taskId, null, 'Удалено вложение');
@@ -776,7 +823,7 @@ export function openStore(filename) {
     completeFileDeletion: (storedName) => run('DELETE FROM pending_file_deletions WHERE storedName = ?', storedName),
 
     exportTask(id) {
-      return { ...task(id), attachments: attachments(id) };
+      return { ...task(id), attachments: sharedFiles(id) };
     },
 
     recoverAgentRuns() {
@@ -813,7 +860,7 @@ export function openStore(filename) {
     agentContext(run) {
       const selected = task(run.taskId);
       return {
-        task: { ...selected, attachments: attachments(selected.id) },
+        task: { ...selected, attachments: sharedFiles(selected.id) },
         notes: projectNotes(run.projectId),
       };
     },
@@ -880,7 +927,7 @@ export function openStore(filename) {
       mcpProject(projectId);
       mcpTask(projectId, taskId);
       const file = kind === 'task'
-        ? get('SELECT * FROM attachments WHERE taskId = ? AND id = ?', taskId, id)
+        ? get('SELECT * FROM attachments WHERE taskId = ? AND id = ? AND private=0', taskId, id)
         : get('SELECT a.* FROM note_attachments a JOIN notes n ON n.id = a.noteId WHERE n.projectId = ? AND a.id = ?', projectId, id);
       if (!file) throw new RequestError(404, 'Вложение не найдено.');
       return file;

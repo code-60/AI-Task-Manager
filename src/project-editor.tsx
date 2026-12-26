@@ -13,6 +13,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [reviewers, setReviewers] = useState(project?.reviewers?.join(', ') ?? '');
   const [provider, setProvider] = useState<AgentProvider | ''>(project?.agent?.provider ?? '');
   const [codeDirectory, setCodeDirectory] = useState(project?.codeDirectory ?? '');
   const [editingDesignPath, setEditingDesignPath] = useState(false);
@@ -28,7 +29,7 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
       const agent = provider ? { provider } : null;
       const designFile = draft.designFile?.trim() || null;
       const fields = {
-        ...draft, agent, codeDirectory: codeDirectory.trim() || null,
+        ...draft, reviewers:reviewers.split(/[,\n]/).map((item) => item.trim()).filter(Boolean), agent, codeDirectory: codeDirectory.trim() || null,
         designFile: designFile === project?.designFile ? undefined : designFile,
       };
       const result = await save<Project>(project ? `/projects/${project.id}` : '/projects', project ? 'PATCH' : 'POST', fields);
@@ -128,6 +129,10 @@ export function ProjectEditor({ project, onClose, onSaved, onDeleted }: {
             {picking === 'design' ? 'Выбор файла…' : 'Выбрать файл'}
           </button>
         </div>
+        <label>Кто может принимать задачи
+          <input value={reviewers} placeholder="Имена через запятую" onChange={(e) => setReviewers(e.target.value)} />
+        </label>
+        <p className="work-hint">Список ограничивает приёмку на доске. Локальный API не проверяет личность.</p>
         <div className="agent-settings">
           <div className="project-path">
             <label htmlFor="code-directory">Папка проекта</label>
